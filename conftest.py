@@ -12,24 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Script to run all GNM tests."""
+"""Pytest configuration for parsing absl.flags before running tests."""
 
 import os
 import sys
-import unittest
-from absl import app
-from absl.testing import absltest
+
+from absl import flags
+
+# Import absltest so --test_srcdir and --test_tmpdir flags are defined.
+from absl.testing import absltest  # pylint: disable=unused-import
+import pytest
 
 
-def main(_):
-  # Discover and run all tests inside this package directory and subdirectories.
-  start_dir = os.path.dirname(os.path.abspath(__file__))
-  loader = absltest.TestLoader()
-  suite = loader.discover(start_dir=start_dir, pattern='*_test.py')
-  runner = unittest.TextTestRunner(verbosity=2)
-  result = runner.run(suite)
-  sys.exit(0 if result.wasSuccessful() else 1)
-
-
-if __name__ == '__main__':
-  app.run(main)
+@pytest.fixture(scope='session', autouse=True)
+def parse_absl_flags() -> None:
+  """Parses absl flags once per session and ensures test_tmpdir exists."""
+  if not flags.FLAGS.is_parsed():
+    # Pass only argv[0] so pytest CLI flags are not parsed by absl.flags.
+    flags.FLAGS(sys.argv[:1])
+  os.makedirs(flags.FLAGS.test_tmpdir, exist_ok=True)
