@@ -17,7 +17,7 @@
 import collections
 from collections.abc import Callable, Iterable, Iterator, Mapping
 import inspect
-from typing import Any
+from typing import Any, TypeAlias
 import unittest
 
 from absl.testing import absltest
@@ -27,7 +27,7 @@ from gnm.shape import gnm_xnp
 import numpy as np
 import numpy.typing as npt
 
-DTypeLike = npt.DTypeLike
+DTypeLike: TypeAlias = npt.DTypeLike
 
 
 def default_gnm_parameters(

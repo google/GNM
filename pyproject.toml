@@ -64,16 +64,11 @@ dev = [
     "mediapy",
 ]
 
-[tool.setuptools]
-packages = [
-    "gnm",
-    "gnm.shape",
-    "gnm.shape.data",
-    "gnm.shape.data.versions",
-    "gnm.shape.fitting_utils",
-    "gnm.shape.oss_data_loaders",
-    "gnm.shape.visualization",
-    "gnm.shape.visualization.integrators",
+[tool.setuptools.packages.find]
+include = ["gnm*"]
+exclude = [
+    "gnm.shape.demos",
+    "gnm.shape.demos.*",
 ]
 
 [tool.setuptools.package-data]

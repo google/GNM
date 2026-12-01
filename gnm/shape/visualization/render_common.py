@@ -41,9 +41,9 @@ import tqdm.autonotebook as tqdm
 
 enpt = gnm_typing.enpt
 
-FloatArray = npt.NDArray[np.floating]
-UInt8Array = npt.NDArray[np.uint8]
-ColorOrImage = UInt8Array | FloatArray | Sequence[float] | float
+FloatArray: TypeAlias = npt.NDArray[np.floating]
+UInt8Array: TypeAlias = npt.NDArray[np.uint8]
+ColorOrImage: TypeAlias = UInt8Array | FloatArray | Sequence[float] | float
 
 _pkg = __package__ or 'gnm.shape.visualization'
 _TEXTURES_DIR = epath.resource_path(_pkg).parent / 'data' / 'textures'
