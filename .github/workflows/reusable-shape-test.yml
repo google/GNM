@@ -38,4 +38,4 @@ jobs:
 
       - name: Run unit tests
         run: |
-          python gnm/shape/run_all_tests.py
+          pytest -vv gnm/shape --ignore=gnm/shape/visualization
