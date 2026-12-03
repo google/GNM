@@ -144,6 +144,16 @@ disable=R,
         ungrouped-imports,
         xrange-builtin,
         zip-builtin-not-iterating,
+        # Disabled in favor of dedicated static type checking
+        # (https://google.github.io/styleguide/pyguide.html#s2.21-type-annotated-code)
+        # and to avoid astroid heuristic false positives:
+        typecheck,
+        invalid-field-call,
+        unnecessary-lambda-assignment,
+        nested-min-max,
+        unnecessary-ellipsis,
+        # Style rule delegated to formatting:
+        superfluous-parens,
 
 
 [REPORTS]
@@ -264,7 +274,8 @@ max-line-length=80
 # Regexp for a line that is allowed to be longer than the limit.
 ignore-long-lines=(?x)(
   ^\s*(\#\ )?<?https?://\S+>?$|
-  ^\s*(from\s+\S+\s+)?import\s+.+$)
+  ^\s*(from\s+\S+\s+)?import\s+.+$|
+  \#\s*pyrefly:\s*ignore\b)
 
 # Allow the body of an if to be on the same line as the test if there is no
 # else.
@@ -296,7 +307,7 @@ notes=TODO
 
 # This flag controls whether inconsistent-quotes generates a warning when the
 # character used as a quote delimiter is used inconsistently within a module.
-check-quote-consistency=yes
+check-quote-consistency=no
 
 
 [VARIABLES]
