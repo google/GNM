@@ -23,7 +23,9 @@ concurrency:
 jobs:
   macos:
     name: macOS
-    uses: ./.github/workflows/reusable-shape-test.yml
+    uses: ./.github/workflows/reusable-test.yml
     with:
       os: macos-latest
-      python-version: "3.13"
+      extras: "all,dev"
+      test-path: "gnm/shape"
+      ignore-subdir: "visualization"
