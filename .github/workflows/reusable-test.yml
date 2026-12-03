@@ -25,7 +25,7 @@ jobs:
 
     defaults:
       run:
-        shell: bash -e {0}
+        shell: bash
 
     steps:
       - name: Checkout repository
@@ -37,18 +37,26 @@ jobs:
           python-version: "3.13"
           cache: "pip"
 
-      - name: Install google-gnm package (Editable Mode)
+      - name: Install google-gnm package
         env:
           EXTRAS: ${{ inputs.extras }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[${EXTRAS}]"
+          python -m pip install ".[${EXTRAS}]"
 
-      - name: Run unit tests
+      - name: Run unit tests against installed wheel
         env:
           TEST_PATH: ${{ inputs.test-path }}
           IGNORE_SUBDIR: ${{ inputs.ignore-subdir }}
         run: |
+          # Run pytest from site-packages so imports resolve strictly from the
+          # installed wheel rather than the repository checkout. Note: test
+          # discovery also runs inside site-packages, so a leaf subpackage
+          # omitted from [tool.setuptools.packages.find] (and not imported by
+          # other packaged code) will be silently skipped here.
+          SITE_PACKAGES="$(python -c 'import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path("purelib")).as_posix(), end="")')"
+          cp conftest.py "${SITE_PACKAGES}/"
+          cd "${SITE_PACKAGES}"
           if [[ -n "${IGNORE_SUBDIR}" ]]; then
             python -m pytest -vv --ignore="${TEST_PATH}/${IGNORE_SUBDIR}" "${TEST_PATH}"
           else
