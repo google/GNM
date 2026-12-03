@@ -46,5 +46,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[all,dev]"
 
-      - name: Run Pylint Check
-        run: pylint gnm/
+      - name: Run Pylint Check (production)
+        run: pylint --ignore-patterns='.*_test\.py$' gnm/
+
+      - name: Run Pylint Check (tests)
+        run: |
+          mapfile -t test_files < <(find gnm/ -name '*_test.py' | sort)
+          if (( ${#test_files[@]} > 0 )); then
+            pylint \
+              --disable=missing-module-docstring,missing-class-docstring,protected-access \
+              "${test_files[@]}"
+          fi
