@@ -37,9 +37,9 @@ def _integrators_variant_callback(old: str | None, new: str) -> None:
   if new is None or new.startswith('scalar'):
     return
 
-  # pylint: disable=g-import-not-at-top,import-outside-toplevel
+  # pylint: disable=import-outside-toplevel
   from gnm.shape.visualization.integrators import gnm_half_lambert_integrator
-  # pylint: enable=g-import-not-at-top,import-outside-toplevel
+  # pylint: enable=import-outside-toplevel
 
   importlib.reload(gnm_half_lambert_integrator)
   gnm_half_lambert_integrator.register()
