@@ -35,20 +35,26 @@ Usage:
     ```
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import enum
+import pathlib
 from etils import epath
+from gnm import gnm_specs
 import numpy as np
-import tensorflow as tf
 
 _pkg = __package__ or 'gnm.shape'
 _DATA_DIR = epath.resource_path(_pkg) / 'data'
-_EXPRESSION_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.h5'
-)
+_EXPRESSION_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: (
+        _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.npz'
+    ),
+}
 _IDENTITY_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.h5'
+    _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.npz'
 )
+_IDENTITY_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: _IDENTITY_DECODER_PATH,
+}
 
 
 class Gender(enum.IntEnum):
@@ -97,9 +103,41 @@ def _get_rng(rng: np.random.Generator | None) -> np.random.Generator:
   return rng if rng is not None else np.random.default_rng()
 
 
-def _decode(decoder: tf.keras.Model, *inputs: np.ndarray) -> np.ndarray:
-  """Evaluates a Keras decoder directly without `Model.predict` overhead."""
-  return np.asarray(decoder(list(inputs), training=False), dtype=np.float32)
+def _to_categorical(
+    indices: Sequence[int] | np.ndarray, num_classes: int
+) -> np.ndarray:
+  """Converts integer class indices to a float32 one-hot matrix."""
+  return np.eye(num_classes, dtype=np.float32)[np.asarray(indices, dtype=int)]
+
+
+class _MlpDecoder:
+  """NumPy inference wrapper for a Dense+ReLU MLP stored in an `.npz` file."""
+
+  def __init__(self, model_path: pathlib.Path | epath.Path | str) -> None:
+    with np.load(model_path) as data:
+      self.latent_dim = int(data['latent_dim'])
+      self.condition_dim = int(data['condition_dim'])
+      self._layers = [
+          (data[f'kernel_{i}'], data[f'bias_{i}'], str(act))
+          for i, act in enumerate(data['activations'])
+      ]
+
+  @property
+  def output_shape(self) -> tuple[None, int]:
+    return (None, self._layers[-1][0].shape[-1])
+
+  def predict(self, inputs: Sequence[np.ndarray]) -> np.ndarray:
+    out = np.concatenate(inputs, axis=-1).astype(np.float32, copy=False)
+    for kernel, bias, activation in self._layers:
+      out = out @ kernel + bias
+      if activation == 'relu':
+        out = np.maximum(out, 0.0)
+    return out
+
+
+def _decode(decoder: _MlpDecoder, *inputs: np.ndarray) -> np.ndarray:
+  """Evaluates a decoder on the provided input arrays."""
+  return decoder.predict(inputs)
 
 
 class ExpressionSampler:
@@ -109,6 +147,9 @@ class ExpressionSampler:
       self,
       decoder_model_path: str | None = None,
       verbose: bool = False,
+      gnm_major_version: gnm_specs.GNMMajorVersion = (
+          gnm_specs.GNMMajorVersion.V3
+      ),
   ) -> None:
     """Initializes the ExpressionSampler class.
 
@@ -116,22 +157,27 @@ class ExpressionSampler:
 
     Args:
       decoder_model_path: Path to the saved decoder model file. If None, the
-        default model is loaded.
+        default model for `gnm_major_version` is loaded.
       verbose: If True, prints a summary of the loaded decoder model.
+      gnm_major_version: GNM major version selecting the default expression
+        decoder when `decoder_model_path` is None.
     """
     if decoder_model_path is None:
-      decoder_model_path = (
-          _EXPRESSION_DECODER_PATH  # pyrefly: ignore[bad-assignment]
-      )
-    self._decoder = tf.keras.models.load_model(
-        str(decoder_model_path), compile=False
-    )
+      if gnm_major_version not in _EXPRESSION_DECODER_PATHS:
+        raise ValueError(
+            f'No expression decoder model for GNM version {gnm_major_version!r}'
+        )
+      model_path: pathlib.Path | epath.Path | str = _EXPRESSION_DECODER_PATHS[
+          gnm_major_version
+      ]
+    else:
+      model_path = decoder_model_path
+    self._decoder = _MlpDecoder(model_path)
     self._expression_names = tuple(member.name.lower() for member in Expression)
-    self._num_classes = self._decoder.inputs[1].shape[-1]
-    self._latent_dim = self._decoder.inputs[0].shape[-1]
+    self._num_classes = self._decoder.condition_dim
+    self._latent_dim = self._decoder.latent_dim
     if verbose:
       print('ExpressionSampler initialized and decoder model loaded.')
-      self._decoder.summary()
 
   @property
   def expression_names(self) -> tuple[str, ...]:
@@ -164,7 +210,7 @@ class ExpressionSampler:
       Array of generated expression vectors of shape (num_samples,
       expression_dim).
     """
-    class_one_hot = tf.keras.utils.to_categorical(
+    class_one_hot = _to_categorical(
         [class_label], num_classes=self._num_classes
     )
     class_one_hot = np.repeat(class_one_hot, num_samples, axis=0).astype(
@@ -228,7 +274,7 @@ class ExpressionSampler:
 
       # Sample a single latent vector for each class
       z_sample = rng.normal(size=(1, self._latent_dim)).astype('float32')
-      class_one_hot = tf.keras.utils.to_categorical(
+      class_one_hot = _to_categorical(
           [class_index], num_classes=self._num_classes
       ).astype('float32')
 
@@ -322,13 +368,13 @@ def _create_combined_one_hot_labels(
   """
   # Gender OHE (2 dimensions)
   gender_indices = raw_labels[:, 0].astype(int)
-  gender_ohe = tf.keras.utils.to_categorical(
+  gender_ohe = _to_categorical(
       gender_indices, num_classes=num_gender_classes
   )
 
   # Ethnicities OHE (4 dimensions).
   ethn_indices = raw_labels[:, 1].astype(int)
-  ethn_ohe = tf.keras.utils.to_categorical(
+  ethn_ohe = _to_categorical(
       ethn_indices, num_classes=num_ethnicities_classes
   )
 
@@ -356,6 +402,9 @@ class IdentitySampler:
       self,
       decoder_model_path: str | None = None,
       verbose: bool = False,
+      gnm_major_version: gnm_specs.GNMMajorVersion = (
+          gnm_specs.GNMMajorVersion.V3
+      ),
   ) -> None:
     """Initializes the IdentitySampler class.
 
@@ -363,21 +412,26 @@ class IdentitySampler:
 
     Args:
       decoder_model_path: Path to the saved identity decoder model file. If
-        None, the default model is loaded.
+        None, the default model for `gnm_major_version` is loaded.
       verbose: If True, prints a summary of the loaded decoder model.
+      gnm_major_version: GNM major version selecting the default identity
+        decoder when `decoder_model_path` is None.
     """
     if decoder_model_path is None:
-      decoder_model_path = (
-          _IDENTITY_DECODER_PATH  # pyrefly: ignore[bad-assignment]
-      )
-    self._decoder = tf.keras.models.load_model(
-        str(decoder_model_path), compile=False
-    )
+      if gnm_major_version not in _IDENTITY_DECODER_PATHS:
+        raise ValueError(
+            f'No identity decoder model for GNM version {gnm_major_version!r}'
+        )
+      model_path: pathlib.Path | epath.Path | str = _IDENTITY_DECODER_PATHS[
+          gnm_major_version
+      ]
+    else:
+      model_path = decoder_model_path
+    self._decoder = _MlpDecoder(model_path)
 
-    self._condition_dim = self._decoder.inputs[1].shape[-1]
+    self._condition_dim = self._decoder.condition_dim
     if verbose:
       print('IdentitySampler initialized and decoder model loaded.')
-      self._decoder.summary()
 
   def sample_identity(
       self,
@@ -492,7 +546,7 @@ class IdentitySampler:
         (1, self._NUM_GENDER_CLASSES), dtype='float32'
     )
     for class_index, weight in normalized_gender_weights.items():
-      gender_one_hot = tf.keras.utils.to_categorical(
+      gender_one_hot = _to_categorical(
           [class_index], num_classes=self._NUM_GENDER_CLASSES
       ).astype('float32')
       blended_gender_ohe += gender_one_hot * weight
@@ -501,7 +555,7 @@ class IdentitySampler:
         (1, self._NUM_ETHNICITIES_CLASSES), dtype='float32'
     )
     for class_index, weight in normalized_ethnicity_weights.items():
-      ethnicity_one_hot = tf.keras.utils.to_categorical(
+      ethnicity_one_hot = _to_categorical(
           [class_index], num_classes=self._NUM_ETHNICITIES_CLASSES
       ).astype('float32')
       blended_ethnicity_ohe += ethnicity_one_hot * weight
