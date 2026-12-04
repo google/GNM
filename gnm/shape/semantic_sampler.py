@@ -38,19 +38,26 @@ Usage:
 from collections.abc import Mapping, Sequence
 import enum
 import io
+from typing import Self
 import zipfile
 
 from etils import epath
+from gnm import gnm_specs
 import numpy as np
 
 _pkg = __package__ or 'gnm.shape'
 _DATA_DIR = epath.resource_path(_pkg) / 'data'
-_EXPRESSION_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.npz'
-)
+_EXPRESSION_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: (
+        _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.npz'
+    ),
+}
 _IDENTITY_DECODER_PATH = (
     _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.npz'
 )
+_IDENTITY_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: _IDENTITY_DECODER_PATH,
+}
 _SUPPORTED_ACTIVATIONS = frozenset({'relu', 'linear'})
 
 
@@ -220,17 +227,74 @@ class ExpressionSampler:
   ) -> None:
     """Initializes the ExpressionSampler class.
 
-    Loads the decoder model and stores parameters.
+    Prefer `from_local()` or `from_custom_file()` over direct instantiation.
 
     Args:
       decoder_model_path: Path to the saved decoder model file. If None, the
-        default model is loaded.
+        default V3 model is loaded.
       verbose: If True, prints a confirmation message after loading the decoder
         model.
     """
-    if decoder_model_path is None:
-      decoder_model_path = _EXPRESSION_DECODER_PATH
-    self._decoder = _MlpDecoder(decoder_model_path)
+    model_path = (
+        _EXPRESSION_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+        if decoder_model_path is None
+        else decoder_model_path
+    )
+    self._load_model(model_path, verbose=verbose)
+
+  @classmethod
+  def from_local(
+      cls,
+      version: gnm_specs.GNMMajorVersion,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an ExpressionSampler from a bundled local decoder model.
+
+    Args:
+      version: GNM major version selecting the bundled expression decoder.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An ExpressionSampler loaded with the requested version's decoder weights.
+
+    Raises:
+      ValueError: If `version` does not have a bundled expression decoder.
+    """
+    if version not in _EXPRESSION_DECODER_PATHS:
+      raise ValueError(
+          f'No expression decoder model for GNM version {version!r}.'
+      )
+    return cls.from_custom_file(
+        _EXPRESSION_DECODER_PATHS[version], verbose=verbose
+    )
+
+  @classmethod
+  def from_custom_file(
+      cls,
+      model_file: epath.PathLike,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an ExpressionSampler from a custom `.npz` decoder file.
+
+    Args:
+      model_file: Path to the `.npz` expression decoder archive.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An ExpressionSampler loaded with weights from `model_file`.
+    """
+    instance = cls.__new__(cls)
+    instance._load_model(model_file, verbose=verbose)
+    return instance
+
+  def _load_model(
+      self, model_file: epath.PathLike, *, verbose: bool = False
+  ) -> None:
+    self._decoder = _MlpDecoder(model_file)
     self._expression_names = tuple(member.name.lower() for member in Expression)
     self._num_classes = self._decoder.condition_dim
     self._latent_dim = self._decoder.latent_dim
@@ -463,18 +527,74 @@ class IdentitySampler:
   ) -> None:
     """Initializes the IdentitySampler class.
 
-    Loads the decoder model and stores parameters.
+    Prefer `from_local()` or `from_custom_file()` over direct instantiation.
 
     Args:
       decoder_model_path: Path to the saved identity decoder model file. If
-        None, the default model is loaded.
+        None, the default V3 model is loaded.
       verbose: If True, prints a confirmation message after loading the decoder
         model.
     """
-    if decoder_model_path is None:
-      decoder_model_path = _IDENTITY_DECODER_PATH
-    self._decoder = _MlpDecoder(decoder_model_path)
+    model_path = (
+        _IDENTITY_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+        if decoder_model_path is None
+        else decoder_model_path
+    )
+    self._load_model(model_path, verbose=verbose)
 
+  @classmethod
+  def from_local(
+      cls,
+      version: gnm_specs.GNMMajorVersion,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an IdentitySampler from a bundled local decoder model.
+
+    Args:
+      version: GNM major version selecting the bundled identity decoder.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An IdentitySampler loaded with the requested version's decoder weights.
+
+    Raises:
+      ValueError: If `version` does not have a bundled identity decoder.
+    """
+    if version not in _IDENTITY_DECODER_PATHS:
+      raise ValueError(
+          f'No identity decoder model for GNM version {version!r}.'
+      )
+    return cls.from_custom_file(
+        _IDENTITY_DECODER_PATHS[version], verbose=verbose
+    )
+
+  @classmethod
+  def from_custom_file(
+      cls,
+      model_file: epath.PathLike,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an IdentitySampler from a custom `.npz` decoder file.
+
+    Args:
+      model_file: Path to the `.npz` identity decoder archive.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An IdentitySampler loaded with weights from `model_file`.
+    """
+    instance = cls.__new__(cls)
+    instance._load_model(model_file, verbose=verbose)
+    return instance
+
+  def _load_model(
+      self, model_file: epath.PathLike, *, verbose: bool = False
+  ) -> None:
+    self._decoder = _MlpDecoder(model_file)
     self._condition_dim = self._decoder.condition_dim
     if verbose:
       print('IdentitySampler initialized and decoder model loaded.')
