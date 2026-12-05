@@ -38,17 +38,23 @@ Usage:
 from collections.abc import Mapping
 import enum
 from etils import epath
+from gnm import gnm_specs
 import numpy as np
 import tensorflow as tf
 
 _pkg = __package__ or 'gnm.shape'
 _DATA_DIR = epath.resource_path(_pkg) / 'data'
-_EXPRESSION_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.h5'
-)
+_EXPRESSION_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: (
+        _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.h5'
+    ),
+}
 _IDENTITY_DECODER_PATH = (
     _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.h5'
 )
+_IDENTITY_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: _IDENTITY_DECODER_PATH,
+}
 
 
 class Gender(enum.IntEnum):
@@ -109,6 +115,9 @@ class ExpressionSampler:
       self,
       decoder_model_path: str | None = None,
       verbose: bool = False,
+      gnm_major_version: gnm_specs.GNMMajorVersion = (
+          gnm_specs.GNMMajorVersion.V3
+      ),
   ) -> None:
     """Initializes the ExpressionSampler class.
 
@@ -116,12 +125,18 @@ class ExpressionSampler:
 
     Args:
       decoder_model_path: Path to the saved decoder model file. If None, the
-        default model is loaded.
+        default model for `gnm_major_version` is loaded.
       verbose: If True, prints a summary of the loaded decoder model.
+      gnm_major_version: GNM major version selecting the default expression
+        decoder when `decoder_model_path` is None.
     """
     if decoder_model_path is None:
+      if gnm_major_version not in _EXPRESSION_DECODER_PATHS:
+        raise ValueError(
+            f'No expression decoder model for GNM version {gnm_major_version!r}'
+        )
       decoder_model_path = (
-          _EXPRESSION_DECODER_PATH  # pyrefly: ignore[bad-assignment]
+          _EXPRESSION_DECODER_PATHS[gnm_major_version]  # pyrefly: ignore[bad-assignment]
       )
     self._decoder = tf.keras.models.load_model(
         str(decoder_model_path), compile=False
@@ -356,6 +371,9 @@ class IdentitySampler:
       self,
       decoder_model_path: str | None = None,
       verbose: bool = False,
+      gnm_major_version: gnm_specs.GNMMajorVersion = (
+          gnm_specs.GNMMajorVersion.V3
+      ),
   ) -> None:
     """Initializes the IdentitySampler class.
 
@@ -363,12 +381,18 @@ class IdentitySampler:
 
     Args:
       decoder_model_path: Path to the saved identity decoder model file. If
-        None, the default model is loaded.
+        None, the default model for `gnm_major_version` is loaded.
       verbose: If True, prints a summary of the loaded decoder model.
+      gnm_major_version: GNM major version selecting the default identity
+        decoder when `decoder_model_path` is None.
     """
     if decoder_model_path is None:
+      if gnm_major_version not in _IDENTITY_DECODER_PATHS:
+        raise ValueError(
+            f'No identity decoder model for GNM version {gnm_major_version!r}'
+        )
       decoder_model_path = (
-          _IDENTITY_DECODER_PATH  # pyrefly: ignore[bad-assignment]
+          _IDENTITY_DECODER_PATHS[gnm_major_version]  # pyrefly: ignore[bad-assignment]
       )
     self._decoder = tf.keras.models.load_model(
         str(decoder_model_path), compile=False
