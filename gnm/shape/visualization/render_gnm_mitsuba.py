@@ -24,6 +24,7 @@ import numpy.typing as npt
 
 GNMMeshRenderer = gnm_mitsuba.GNMMeshRenderer
 MeshRenderOutput = render_common.MeshRenderOutput
+create_mitsuba_mesh = gnm_mitsuba.create_mitsuba_mesh
 
 
 def render_gnm(
