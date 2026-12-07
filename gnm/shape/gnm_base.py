@@ -28,9 +28,6 @@ from gnm.shape.data.versions import gnm_specs
 from typing_extensions import deprecated
 
 
-
-# `from_remote`) into separate public/internal mixin modules, selected via
-# copybara, to reduce the number of copybara strips in this class.
 @dataclasses.dataclass(init=False)
 class GNMBase(gnm_factory_mixins.GNMFactoryMethodsMixin, abc.ABC):
   """Base GNM class."""

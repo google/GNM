@@ -24,9 +24,6 @@ from gnm.shape.data.versions import gnm_specs
 import numpy as np
 
 
-
-# `load_model_from_remote`, `load_model_from_custom_file`) into separate
-# modules to reduce the number of copybara strips in this file.
 _VARIANT_TO_MODEL_FILE_NAME_MAP = (
     gnm_models_catalog.VARIANT_TO_MODEL_FILE_NAME_MAP
 )
