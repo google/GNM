@@ -76,7 +76,7 @@ def _load_model_dict_from_file(
 
 def get_default_gnm_cache_dir() -> epath.Path:
   """Returns the default directory for caching downloaded GNM models."""
-  from gnm.shape.oss_data_loaders import oss_data_loaders  # pylint: disable=import-outside-toplevel,import-outside-toplevel
+  from gnm.shape.oss_data_loaders import oss_data_loaders  # pylint: disable=import-outside-toplevel
   return oss_data_loaders.get_default_gnm_cache_dir()
 
 
@@ -86,7 +86,7 @@ def load_model_from_remote(
     **kwargs: Any,
 ) -> dict[str, Any]:
   """Loads GNM model data from a remote source."""
-  from gnm.shape.oss_data_loaders import oss_data_loaders  # pylint: disable=import-outside-toplevel,import-outside-toplevel
+  from gnm.shape.oss_data_loaders import oss_data_loaders  # pylint: disable=import-outside-toplevel
   return oss_data_loaders.load_model_from_remote(version, variant, **kwargs)
 def load_model_from_custom_file(
     model_file: epath.PathLike,
