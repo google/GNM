@@ -40,7 +40,7 @@ dependencies = [
     "tensorflow",
     "tqdm",
     "trimesh",
-    "typeguard",
+    "typeguard==2.13.3",
     "typing_extensions",
 ]
 
