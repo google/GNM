@@ -80,3 +80,9 @@ exclude = [
     "data/**/*.txt",
     "assets/**/*",
 ]
+"gnm.prediction.fitter" = [
+    "sample_data/**/*.jpg",
+    "sample_data/**/*.mp4",
+    "sample_data/LICENSE",
+    "sample_data/README.md",
+]
