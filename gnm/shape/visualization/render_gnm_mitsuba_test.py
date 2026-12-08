@@ -52,6 +52,16 @@ class RenderGNMMitsubaTest(render_gnm_test_base.RenderGNMTestBase):
     self.assertEqual(render_output.alpha.shape, (32, 32, 1))
     renderer.close()
 
+  def test_invalid_multisample_antialiasing_raises_value_error(self):
+    with self.assertRaisesRegex(
+        ValueError, 'multisample_antialiasing must be >= 1'
+    ):
+      render_gnm_mitsuba.render_gnm(
+          self.gnm_np,
+          image_size=(32, 32),
+          multisample_antialiasing=0,
+      )
+
 
 class RenderGNMBatchTest(render_gnm_test_base.RenderGNMBatchTestBase):
   """Tests batching of arguments to render_gnm_mitsuba."""
