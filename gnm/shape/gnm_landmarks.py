@@ -44,25 +44,6 @@ class LandmarksConfiguration:
   weights: np.ndarray
 
 
-class GNMLandmarksDataNotLinkedError(Exception):
-  """Raised when GNM landmark definition data is not linked into the binary."""
-
-  pass
-
-
-def _check_landmarks_data_linked(landmarks_type: GNMLandmarksType) -> None:
-  """Validates that the GNM landmarks file exists in the binary package."""
-  landmark_file = _get_landmark_path(landmarks_type)
-  if not landmark_file.exists():
-    file_name = f'{landmarks_type}.txt'
-    build_target = f'//third_party/py/gnm/shape/data/landmarks:{file_name}'
-    raise GNMLandmarksDataNotLinkedError(
-        f'The GNM landmark data for {landmarks_type} is not linked into the'
-        ' binary package. Please check the BUILD file and make sure to include'
-        f' \'data = ["{build_target}"]\'.'
-    )
-
-
 def _get_landmark_path(landmarks_type: GNMLandmarksType) -> epath.Path:
   """Returns the path to the landmark definition file."""
   file_name = f'{landmarks_type}.txt'
