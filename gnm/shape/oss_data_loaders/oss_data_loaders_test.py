@@ -31,14 +31,28 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from etils import epath
 from gnm.shape.data.versions import gnm_specs
+from gnm.shape.data.versions import gnm_test_catalog
 from gnm.shape.oss_data_loaders import oss_data_loaders
 import numpy as np
+
+_TEST_MAJOR_VERSION_STR = max(
+    gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS,
+    key=lambda v: int(v.removeprefix('v')),
+)
+_TEST_MAJOR_VERSION = gnm_specs.GNMMajorVersion(
+    _TEST_MAJOR_VERSION_STR.removeprefix('v')
+)
+_TEST_VERSION_DIR = gnm_test_catalog.VERSION_TO_FULL_VERSION_MAP[
+    _TEST_MAJOR_VERSION_STR
+]
+_TEST_VERSION_DOT = _TEST_VERSION_DIR.removeprefix('v').replace('_', '.')
+_TEST_HF_REPO = f'google/gnm-{_TEST_MAJOR_VERSION_STR}'
 
 
 def _get_dummy_gnm_data_dict() -> dict[str, Any]:
   """Returns a dummy GNM data dictionary."""
   return {
-      'version': '3.0',
+      'version': _TEST_VERSION_DOT,
       'variant': 'head',
       'template_vertex_positions': np.zeros((1, 3)),
       'template_joint_positions': np.zeros((1, 3)),
@@ -102,7 +116,8 @@ class OSSDataLoadersTest(parameterized.TestCase):
         urllib.request, 'urlopen', return_value=mock_response
     ):
       result_path = oss_data_loaders._download_file(
-          'https://huggingface.co/google/gnm-v3/resolve/main/v3_0/gnm_head.npz',
+          f'https://huggingface.co/{_TEST_HF_REPO}/resolve/main/'
+          f'{_TEST_VERSION_DIR}/gnm_head.npz',
           dest_path,
       )
       self.assertEqual(result_path, dest_path)
@@ -129,7 +144,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
       self.assertFalse(dest_path.exists())
 
   def test_load_model_from_remote_with_version_and_caching(self):
-    dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_cache_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
 
     def _fake_download(url, dest):
       del url
@@ -142,7 +157,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
     ) as mock_download:
       # First load: triggers download
       data1 = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
       )
@@ -152,7 +167,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
 
       # Second load: uses cached file directly, does not re-download
       data2 = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
       )
@@ -161,7 +176,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
 
       # Force download: re-downloads even if cached
       data3 = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
           force_download=True,
@@ -181,7 +196,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
     ) as mock_download:
       for expected_call_count in (1, 2, 3):
         oss_data_loaders.load_model_from_remote(
-            gnm_specs.GNMMajorVersion.V3,
+            _TEST_MAJOR_VERSION,
             gnm_specs.GNMVariant.HEAD,
             cache_dir=self.temp_dir,
             force_download=True,
@@ -190,7 +205,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
 
       # A non-forced load reuses the downloaded file.
       oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
       )
@@ -207,7 +222,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
   def test_force_download_is_always_honored_by_wrappers(
       self, loader_name, resolver_name
   ):
-    dest_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     dest_file.write_bytes(self.dummy_npz_bytes)
     loader = getattr(oss_data_loaders, loader_name)
@@ -217,7 +232,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
     ) as mock_resolve:
       for _ in range(2):
         loader(
-            gnm_specs.GNMMajorVersion.V3,
+            _TEST_MAJOR_VERSION,
             gnm_specs.GNMVariant.HEAD,
             cache_dir=self.temp_dir,
             force_download=True,
@@ -227,7 +242,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
         mock_resolve.call_args_list,
         [
             mock.call(
-                gnm_specs.GNMMajorVersion.V3,
+                _TEST_MAJOR_VERSION,
                 gnm_specs.GNMVariant.HEAD,
                 self.temp_dir,
                 True,
@@ -237,12 +252,12 @@ class OSSDataLoadersTest(parameterized.TestCase):
     )
 
   def test_load_model_from_remote_returns_independent_data(self):
-    dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_cache_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_cache_file.parent.mkdir(parents=True, exist_ok=True)
     dest_cache_file.write_bytes(self.dummy_npz_bytes)
 
     data1 = oss_data_loaders.load_model_from_remote(
-        gnm_specs.GNMMajorVersion.V3,
+        _TEST_MAJOR_VERSION,
         gnm_specs.GNMVariant.HEAD,
         cache_dir=self.temp_dir,
     )
@@ -250,7 +265,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
     data1['template_vertex_positions'][:] = 1.0
     data1['joint_names'].append('leaked_joint')
     data2 = oss_data_loaders.load_model_from_remote(
-        gnm_specs.GNMMajorVersion.V3,
+        _TEST_MAJOR_VERSION,
         gnm_specs.GNMVariant.HEAD,
         cache_dir=self.temp_dir,
     )
@@ -262,7 +277,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
     self.assertNotIn('leaked_joint', data2['joint_names'])
 
   def test_load_model_from_remote_with_str_cache_dir(self):
-    dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_cache_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
 
     def _fake_download(url, dest):
       del url
@@ -274,7 +289,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
         oss_data_loaders, '_download_file', side_effect=_fake_download
     ):
       data = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=str(self.temp_dir),
       )
@@ -282,7 +297,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
       self.assertTrue(dest_cache_file.exists())
 
   def test_load_model_from_huggingface(self):
-    dest_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     dest_file.write_bytes(self.dummy_npz_bytes)
 
@@ -292,20 +307,20 @@ class OSSDataLoadersTest(parameterized.TestCase):
         return_value=dest_file,
     ) as mock_resolve:
       data = oss_data_loaders.load_model_from_huggingface(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
       )
       self.assertIsInstance(data, dict)
       mock_resolve.assert_called_once_with(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           self.temp_dir,
           False,
       )
 
   def test_load_model_from_remote_huggingface(self):
-    dest_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     dest_file.write_bytes(self.dummy_npz_bytes)
 
@@ -315,21 +330,21 @@ class OSSDataLoadersTest(parameterized.TestCase):
         return_value=dest_file,
     ) as mock_resolve:
       data = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           source=gnm_specs.GNMRemoteSource.HUGGING_FACE,
           cache_dir=self.temp_dir,
       )
       self.assertIsInstance(data, dict)
       mock_resolve.assert_called_once_with(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           self.temp_dir,
           False,
       )
 
   def test_load_model_from_kaggle(self):
-    dest_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     dest_file.write_bytes(self.dummy_npz_bytes)
 
@@ -339,20 +354,20 @@ class OSSDataLoadersTest(parameterized.TestCase):
         return_value=dest_file,
     ) as mock_resolve:
       data = oss_data_loaders.load_model_from_kaggle(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           cache_dir=self.temp_dir,
       )
       self.assertIsInstance(data, dict)
       mock_resolve.assert_called_once_with(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           self.temp_dir,
           False,
       )
 
   def test_load_model_from_remote_kaggle(self):
-    dest_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
+    dest_file = self.temp_dir / _TEST_VERSION_DIR / 'gnm_head.npz'
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     dest_file.write_bytes(self.dummy_npz_bytes)
 
@@ -362,14 +377,14 @@ class OSSDataLoadersTest(parameterized.TestCase):
         return_value=dest_file,
     ) as mock_resolve:
       data = oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           source=gnm_specs.GNMRemoteSource.KAGGLE,
           cache_dir=self.temp_dir,
       )
       self.assertIsInstance(data, dict)
       mock_resolve.assert_called_once_with(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           self.temp_dir,
           False,
@@ -378,27 +393,34 @@ class OSSDataLoadersTest(parameterized.TestCase):
   def test_load_model_from_remote_invalid_source(self):
     with self.assertRaisesRegex(ValueError, 'Unsupported remote source'):
       oss_data_loaders.load_model_from_remote(
-          gnm_specs.GNMMajorVersion.V3,
+          _TEST_MAJOR_VERSION,
           gnm_specs.GNMVariant.HEAD,
           source='invalid_source',  # pyrefly: ignore[bad-argument-type]
           cache_dir=self.temp_dir,
       )
 
-  def test_resolve_huggingface_model_file_sdk(self):
+  @parameterized.named_parameters(
+      ('head', gnm_specs.GNMVariant.HEAD, 'gnm_head.npz'),
+      ('openxr_head', gnm_specs.GNMVariant.OPENXR_HEAD, 'gnm_openxr_head.npz'),
+  )
+  def test_resolve_huggingface_model_file_sdk(
+      self, variant: gnm_specs.GNMVariant, expected_filename: str
+  ):
     mock_hf = mock.MagicMock()
-    mock_hf.hf_hub_download.return_value = '/downloaded/path/gnm_head.npz'
+    downloaded_path = f'/downloaded/path/{expected_filename}'
+    mock_hf.hf_hub_download.return_value = downloaded_path
     with mock.patch.object(
         oss_data_loaders.importlib, 'import_module', return_value=mock_hf
     ):
       res = oss_data_loaders._resolve_huggingface_model_file(
-          gnm_specs.GNMMajorVersion.V3,
-          gnm_specs.GNMVariant.HEAD,
+          _TEST_MAJOR_VERSION,
+          variant,
           cache_dir=self.temp_dir,
       )
-      self.assertEqual(res, epath.Path('/downloaded/path/gnm_head.npz'))
+      self.assertEqual(res, epath.Path(downloaded_path))
       mock_hf.hf_hub_download.assert_called_once_with(
-          repo_id='google/gnm-v3',
-          filename='v3_0/gnm_head.npz',
+          repo_id=_TEST_HF_REPO,
+          filename=f'{_TEST_VERSION_DIR}/{expected_filename}',
           revision='main',
           cache_dir=str(self.temp_dir),
           force_download=False,
@@ -417,27 +439,89 @@ class OSSDataLoadersTest(parameterized.TestCase):
       ):
         with self.assertRaises(FileNotFoundError):
           oss_data_loaders._resolve_huggingface_model_file(
-              gnm_specs.GNMMajorVersion.V3,
+              _TEST_MAJOR_VERSION,
               gnm_specs.GNMVariant.HEAD,
               cache_dir=self.temp_dir,
           )
 
-  def test_resolve_kaggle_model_file(self):
+  @parameterized.named_parameters(
+      (
+          'head',
+          gnm_specs.GNMVariant.HEAD,
+          f'{_TEST_HF_REPO}/other/gnm_head_{_TEST_VERSION_DIR}',
+          'gnm_head.npz',
+      ),
+      (
+          'openxr_head',
+          gnm_specs.GNMVariant.OPENXR_HEAD,
+          f'{_TEST_HF_REPO}/other/gnm_openxr_head_{_TEST_VERSION_DIR}',
+          'gnm_openxr_head.npz',
+      ),
+  )
+  def test_resolve_kaggle_model_file(
+      self,
+      variant: gnm_specs.GNMVariant,
+      expected_handle: str,
+      expected_filename: str,
+  ):
     fake_kagglehub = mock.MagicMock()
-    expected_file = self.temp_dir / 'gnm_head.npz'
+    expected_file = self.temp_dir / expected_filename
     fake_kagglehub.model_download.return_value = str(expected_file)
     with mock.patch.dict('sys.modules', {'kagglehub': fake_kagglehub}):
       path = oss_data_loaders._resolve_kaggle_model_file(
-          gnm_specs.GNMMajorVersion.V3,
-          gnm_specs.GNMVariant.HEAD,
+          _TEST_MAJOR_VERSION,
+          variant,
           cache_dir=self.temp_dir,
       )
       fake_kagglehub.model_download.assert_called_once_with(
-          'google/gnm-v3/other/gnm_head_v3_0',
-          path='gnm_head.npz',
+          expected_handle,
+          path=expected_filename,
           force_download=False,
       )
       self.assertEqual(path, expected_file)
+
+  def test_resolve_remote_model_file_openxr_head(self):
+    expected_dest = self.temp_dir / _TEST_VERSION_DIR / 'gnm_openxr_head.npz'
+    with mock.patch.object(
+        oss_data_loaders,
+        '_download_file',
+        autospec=True,
+        return_value=expected_dest,
+    ) as mock_download:
+      path = oss_data_loaders._resolve_remote_model_file(
+          _TEST_MAJOR_VERSION,
+          gnm_specs.GNMVariant.OPENXR_HEAD,
+          cache_dir=self.temp_dir,
+      )
+      self.assertEqual(path, expected_dest)
+      mock_download.assert_called_once_with(
+          f'https://huggingface.co/{_TEST_HF_REPO}/resolve/main/'
+          f'{_TEST_VERSION_DIR}/gnm_openxr_head.npz',
+          expected_dest,
+      )
+
+
+class OSSDataLoadersLiveHubTest(parameterized.TestCase):
+  """Live integration tests downloading published GNM models from hubs."""
+
+  @parameterized.named_parameters(
+      ('http', gnm_specs.GNMRemoteSource.HTTP),
+      ('huggingface', gnm_specs.GNMRemoteSource.HUGGING_FACE),
+      ('kaggle', gnm_specs.GNMRemoteSource.KAGGLE),
+  )
+  def test_load_openxr_head_from_hub(
+      self, source: gnm_specs.GNMRemoteSource
+  ):
+    cache_dir = epath.Path(self.create_tempdir().full_path)
+    data = oss_data_loaders.load_model_from_remote(
+        gnm_specs.GNMMajorVersion.V3,
+        gnm_specs.GNMVariant.OPENXR_HEAD,
+        source=source,
+        cache_dir=cache_dir,
+    )
+    self.assertIsInstance(data, dict)
+    self.assertEqual(str(data['variant']), 'openxr_head')
+    self.assertIn('template_vertex_positions', data)
 
 
 if __name__ == '__main__':
