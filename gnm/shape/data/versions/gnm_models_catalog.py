@@ -14,4 +14,7 @@
 
 """GNM models catalog constants."""
 
-VARIANT_TO_MODEL_FILE_NAME_MAP = {"head": "gnm_head"}
+VARIANT_TO_MODEL_FILE_NAME_MAP = {
+    'head': 'gnm_head',
+    'openxr_head': 'gnm_openxr_head',
+}
