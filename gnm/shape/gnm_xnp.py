@@ -501,8 +501,8 @@ class GNM(gnm_base.GNMBase):
 
   @property
   def num_joints(self) -> int:
-    """The number of joints in the skeleton J."""
-    return self.skinning_weights.shape[0]
+    """The number of control joints in the skeleton J."""
+    return len(self.joint_names)
 
   @property
   def identity_dim(self) -> int:
