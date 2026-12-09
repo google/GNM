@@ -15,6 +15,6 @@
 """GNM test catalog constants."""
 
 MAINTAINED_MAJOR_VERSIONS = ["v3"]
-MAJOR_VERSION_TO_VARIANTS_MAP = {"v3": ["head"]}
-ALL_VARIANTS = ["head"]
+MAJOR_VERSION_TO_VARIANTS_MAP = {"v3": ["head", "openxr_head"]}
+ALL_VARIANTS = ["head", "openxr_head"]
 VERSION_TO_FULL_VERSION_MAP = {"v3": "v3_0"}
