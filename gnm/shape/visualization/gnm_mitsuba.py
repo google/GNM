@@ -37,13 +37,20 @@ import numpy as np
 
 enpt = gnm_typing.enpt
 
-MITSUBA_USE_LEGACY_MESH_API = tuple(
-    int(x)
-    for x in (
-        str(mi.__version__).split('.')  # pyrefly: ignore[missing-attribute]
+
+# Mitsuba < 3.10 lacks the mesh API with `from_fields` and `position_index`.
+# TODO: b/592485509 - Remove the legacy path and require `mitsuba>=3.10.0` once
+# it is released on PyPI.
+MITSUBA_USE_LEGACY_MESH_API = (
+    tuple(
+        int(x)
+        for x in str(
+            mi.__version__  # pyrefly: ignore[missing-attribute]
+        ).split('.')
+        if x.isdigit()
     )
-    if x.isdigit()
-) < (3, 9, 1)
+    < (3, 10)
+)
 
 _SensorKey: TypeAlias = tuple[str | None, int, int, int]
 
