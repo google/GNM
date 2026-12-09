@@ -59,6 +59,8 @@ all = [
     "google-gnm[jax,pytorch,mitsuba]",
 ]
 dev = [
+    "huggingface-hub",
+    "kagglehub",
     "pytest",
     "pylint",
     "mediapy",
