@@ -19,6 +19,8 @@ import math
 from typing import Any
 from etils import enp
 import jaxtyping as jt
+import numpy as np
+import numpy.typing as npt
 
 _EPSILON = 1e-8
 
@@ -165,6 +167,106 @@ def zeros_with_batch_dims[ArrayT: Any](
   if enp.lazy.is_torch(reference_array):
     array_kwargs['device'] = reference_array.device
   return xnp.zeros(full_shape, **array_kwargs)
+
+
+def to_numpy[ArrayT: Any](
+    array: jt.Shaped[ArrayT, '...'],
+    dtype: npt.DTypeLike | None = None,
+) -> npt.NDArray[np.generic]:
+  """Converts a backend array into an owned NumPy array.
+
+  For an input that is not a PyTorch tensor (a NumPy array, JAX array,
+  TensorFlow tensor, or `tf.Variable`), this delegates directly to
+  `np.array(array, dtype=dtype, copy=True)`. For a PyTorch tensor, the tensor
+  is detached and moved to the CPU before copying into a new NumPy array,
+  leaving the input tensor unchanged.
+
+  Args:
+    array: A NumPy array, JAX array, TensorFlow tensor or `tf.Variable`, or
+      PyTorch tensor.
+    dtype: Optional NumPy dtype for the returned array. When `None`, the dtype
+      of `array` is preserved.
+
+  Returns:
+    A newly allocated NumPy array that owns its memory, with the values and
+    shape of `array`, and dtype `dtype` when given or the dtype of `array`
+    otherwise.
+
+  Raises:
+    TypeError: If `dtype` is not a valid NumPy dtype, or if `array` cannot be
+      converted to a NumPy array (for example, a PyTorch tensor whose dtype has
+      no NumPy equivalent, or an invalid input for `np.array`).
+    ValueError: If `array` cannot be converted to the requested `dtype`.
+    OverflowError: If values in `array` overflow the requested `dtype`.
+    NotImplementedError: If `array` is a symbolic TensorFlow tensor that cannot
+      be materialized to NumPy.
+  """
+  if enp.lazy.is_torch(array):
+    array = array.detach().cpu().numpy()
+  return np.array(array, dtype=dtype, copy=True)
+
+
+def asarray_like[ArrayT: Any](
+    values: npt.ArrayLike,
+    reference_array: jt.Shaped[ArrayT, '...'],
+    dtype: npt.DTypeLike | None = None,
+) -> jt.Shaped[ArrayT, '...']:
+  """Converts NumPy data to an array matching a reference array's backend.
+
+  Reads only the backend, dtype, and (on PyTorch) device of `reference_array`,
+  never its values, so `reference_array` may be a JAX tracer or a symbolic
+  TensorFlow tensor.
+
+  On NumPy, JAX, and TensorFlow, this delegates to
+  `xnp.asarray(values, dtype=target_dtype)` where
+  `xnp = enp.get_np_module(reference_array)`. On PyTorch, it allocates a new
+  tensor on `reference_array.device` that shares no memory with `values` and
+  does not require gradients.
+
+  Args:
+    values: NumPy data to convert: a NumPy array, a NumPy or Python scalar, or a
+      sequence of numbers.
+    reference_array: Array of any supported backend (NumPy, JAX, TensorFlow,
+      `tf.Variable`, or PyTorch) providing the target backend, default dtype,
+      and (on PyTorch) target device.
+    dtype: Optional NumPy dtype for the returned array. When `None`, uses the
+      dtype of `reference_array`.
+
+  Returns:
+    An array of `values` on the backend of `reference_array`, with dtype
+    `dtype` when given or the dtype of `reference_array` otherwise. On PyTorch,
+    the returned tensor is on `reference_array.device`, shares no memory with
+    `values`, and has `requires_grad=False`.
+
+  Raises:
+    TypeError: If `reference_array` is not an array of a supported backend, if
+      `dtype` is not a valid NumPy dtype, or if `values` cannot be converted by
+      the target backend.
+    KeyError: If `reference_array` is a PyTorch tensor and `dtype` is a NumPy
+      dtype without a PyTorch mapping in `etils.enp`.
+    ValueError: If `values` cannot be converted to the requested shape or
+      `dtype`.
+  """
+  xnp = enp.get_np_module(reference_array)
+  if enp.lazy.is_torch_xnp(xnp):
+    torch_dtype = (
+        reference_array.dtype
+        if dtype is None
+        else enp.lazy.as_torch_dtype(np.dtype(dtype))
+    )
+    if isinstance(values, np.ndarray) and any(
+        stride < 0 for stride in values.strides
+    ):
+      values = values.copy()
+    return xnp.tensor(
+        values,
+        dtype=torch_dtype,
+        device=reference_array.device,
+    )
+  target_dtype = (
+      enp.lazy.as_np_dtype(reference_array.dtype) if dtype is None else dtype
+  )
+  return xnp.asarray(values, dtype=target_dtype)
 
 
 def axis_angle_to_rotation_matrix[ArrayT: Any](
