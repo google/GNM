@@ -701,6 +701,62 @@ class GNM(gnm_base.GNMBase):
         translation=translation,
     )
 
+  def bone_aligned_to_world_aligned_rotations(
+      self, rotations: enpt.FloatArray['... J 3']
+  ) -> enpt.FloatArray['... J 3']:
+    """Converts bone-aligned axis-angle rotations to world-aligned space.
+
+    Given a rotation matrix B (B is orthogonal in SO(3) with det(B)=1) and an
+    axis-angle vector r_bone (in R^3) defined in the bone frame,
+    (r_world = B @ r_bone) is equivalent to (R_world = B @ R_bone @ B^T), where
+    R_bone is the rotation matrix corresponding to r_bone.
+
+    Args:
+      rotations: Axis-angle rotation vectors in bone-aligned space, shape (...,
+        J, 3).
+
+    Returns:
+      Axis-angle rotation vectors in world-aligned space, shape (..., J, 3).
+      Returns `rotations` unchanged if
+      `bone_aligned_template_joint_orientations` is `None`.
+    """
+    orientations = self.bone_aligned_template_joint_orientations
+    if orientations is None:
+      return rotations
+    xnp = self._get_np_module()
+    if enp.lazy.is_tf_xnp(xnp):
+      tf = enp.lazy.tf
+      orientations = tf.cast(orientations, dtype=rotations.dtype)
+      return tf.einsum('jmn,...jn->...jm', orientations, rotations)
+    return xnp.einsum('jmn,...jn->...jm', orientations, rotations)
+
+  def world_aligned_to_bone_aligned_rotations(
+      self, rotations: enpt.FloatArray['... J 3']
+  ) -> enpt.FloatArray['... J 3']:
+    """Converts world-aligned axis-angle rotations to bone-aligned space.
+
+    This is the inverse of `bone_aligned_to_world_aligned_rotations`. Because B
+    is in SO(3), its inverse equals its transpose, so (r_bone = B^T @ r_world).
+
+    Args:
+      rotations: Axis-angle rotation vectors in world-aligned space, shape (...,
+        J, 3).
+
+    Returns:
+      Axis-angle rotation vectors in bone-aligned space, shape (..., J, 3).
+      Returns `rotations` unchanged if
+      `bone_aligned_template_joint_orientations` is `None`.
+    """
+    orientations = self.bone_aligned_template_joint_orientations
+    if orientations is None:
+      return rotations
+    xnp = self._get_np_module()
+    if enp.lazy.is_tf_xnp(xnp):
+      tf = enp.lazy.tf
+      orientations = tf.cast(orientations, dtype=rotations.dtype)
+      return tf.einsum('jnm,...jn->...jm', orientations, rotations)
+    return xnp.einsum('jnm,...jn->...jm', orientations, rotations)
+
   def vertex_group(self, name: str) -> npt.NDArray[np.floating]:
     """Returns the scalar value of each vertex in the vertex group, (V,).
 

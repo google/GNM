@@ -17,7 +17,10 @@
 # pylint: disable=protected-access
 
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+import contextlib
+import math
+from typing import Any
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -25,6 +28,9 @@ from etils import enp
 from gnm.shape import gnm_common
 import jax
 import numpy as np
+import numpy.typing as npt
+import tensorflow as tf
+import torch
 
 # The array backends supported by the GNM math, as (name, xnp module) pairs.
 # Every test is run against all of them so that backend-specific regressions
@@ -36,6 +42,29 @@ _XNP_BACKENDS = (
     ('tensorflow', enp.lazy.tnp),
     ('pytorch', enp.lazy.torch),
 )
+_XNP_MODULES = tuple(xnp for _, xnp in _XNP_BACKENDS)
+
+
+def _to_backend_array(
+    array: np.ndarray,
+    xnp: enp.NpModule,
+) -> np.ndarray | jax.Array | tf.Tensor | torch.Tensor:
+  """Converts a NumPy array to an array on the backend of `xnp`."""
+  if enp.lazy.is_torch_xnp(xnp):
+    return xnp.tensor(array, dtype=enp.lazy.as_torch_dtype(array.dtype))
+  return xnp.asarray(array)
+
+
+@contextlib.contextmanager
+def _maybe_enable_jax_x64(
+    xnp: enp.NpModule, needs_x64: bool
+) -> Iterator[None]:
+  """Enables JAX 64-bit mode when running float64 cases on JAX."""
+  if enp.lazy.is_jax_xnp(xnp) and needs_x64:
+    with jax.enable_x64(True):
+      yield
+  else:
+    yield
 
 
 class ArrayHelpersTest(parameterized.TestCase):
@@ -686,6 +715,223 @@ class ApplyLinearBasisTest(parameterized.TestCase):
     result = gnm_common._apply_linear_basis(params, basis, np)
     np.testing.assert_allclose(result, expected)
     self.assertEqual(result.shape, (2, 3, 4, 3))
+
+
+class ToNumpyTest(parameterized.TestCase):
+  """Tests for to_numpy."""
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      dtype_name=('float32', 'float64', 'int32'),
+      shape=((), (3,), (2, 3), (0, 3)),
+  )
+  def test_preserves_values_shape_and_dtype(
+      self,
+      xnp: enp.NpModule,
+      dtype_name: str,
+      shape: tuple[int, ...],
+  ) -> None:
+    numpy_dtype = np.dtype(dtype_name)
+    needs_x64 = numpy_dtype == np.dtype(np.float64)
+    expected = np.arange(1, math.prod(shape) + 1, dtype=numpy_dtype).reshape(
+        shape
+    )
+
+    with _maybe_enable_jax_x64(xnp, needs_x64):
+      source = _to_backend_array(expected.copy(), xnp)
+      result = gnm_common.to_numpy(source)
+
+    self.assertIsInstance(result, np.ndarray)
+    self.assertEqual(result.shape, expected.shape)
+    self.assertEqual(result.dtype, expected.dtype)
+    np.testing.assert_array_equal(result, expected)
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      requested_dtype=(np.float32, np.dtype('float32'), 'float32'),
+  )
+  def test_converts_float64_to_requested_dtype(
+      self, xnp: enp.NpModule, requested_dtype: npt.DTypeLike
+  ) -> None:
+    source_float64 = np.array([[1.25, -2.5], [3.75, 0.0]], dtype=np.float64)
+    expected = np.array(source_float64, dtype=np.float32, copy=True)
+
+    with _maybe_enable_jax_x64(xnp, True):
+      backend_array = _to_backend_array(source_float64.copy(), xnp)
+      result = gnm_common.to_numpy(backend_array, dtype=requested_dtype)
+
+    self.assertIsInstance(result, np.ndarray)
+    self.assertEqual(result.dtype, np.dtype(np.float32))
+    self.assertEqual(result.shape, expected.shape)
+    np.testing.assert_array_equal(result, expected)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_converts_int64_to_int32(self, xnp: enp.NpModule) -> None:
+    source_int64 = np.array([0, 2, 1], dtype=np.int64)
+    with _maybe_enable_jax_x64(xnp, True):
+      backend_array = _to_backend_array(source_int64.copy(), xnp)
+      result = gnm_common.to_numpy(backend_array, dtype=np.int32)
+
+    self.assertIsInstance(result, np.ndarray)
+    self.assertEqual(result.dtype, np.dtype(np.int32))
+    np.testing.assert_array_equal(result, np.array([0, 2, 1], dtype=np.int32))
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      requested_dtype=(None, np.float32),
+  )
+  def test_returns_owned_copy_isolated_from_source(
+      self, xnp: enp.NpModule, requested_dtype: npt.DTypeLike | None
+  ) -> None:
+    original = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    source = _to_backend_array(original.copy(), xnp)
+    result = gnm_common.to_numpy(source, dtype=requested_dtype)
+
+    self.assertTrue(result.flags.owndata)
+    self.assertIsNone(result.base)
+    result[0, 0] = 999.0
+
+    source_after = (
+        source.detach().cpu().numpy()
+        if isinstance(source, torch.Tensor)
+        else np.asarray(source)
+    )
+    np.testing.assert_array_equal(source_after, original)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_invalid_dtype_raises_type_error(self, xnp: enp.NpModule) -> None:
+    source = _to_backend_array(np.array([1.0, 2.0], dtype=np.float32), xnp)
+    with self.assertRaisesRegex(TypeError, 'not understood'):
+      gnm_common.to_numpy(source, dtype='not_a_dtype')
+
+  def test_unconvertible_values_raises_value_error(self) -> None:
+    with self.assertRaisesRegex(ValueError, 'could not convert'):
+      gnm_common.to_numpy(np.array(['not_a_number']), dtype=np.float32)
+
+  def test_overflowing_values_raises_overflow_error(self) -> None:
+    with self.assertRaisesRegex(OverflowError, 'too large'):
+      gnm_common.to_numpy(np.array([2**100], dtype=object), dtype=np.int64)
+
+
+class AsarrayLikeTest(parameterized.TestCase):
+  """Tests for asarray_like."""
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      dtype_name=('float32', 'float64'),
+      values=(
+          np.array([1.0, -2.5, 3.0], dtype=np.float32),
+          np.array([[0.5, 1.5]], dtype=np.float64),
+          np.float32(1.0),
+          1.0,
+          2,
+          [0.25, -0.5, 0.75],
+          (1.0, 2.0),
+      ),
+  )
+  def test_default_dtype_matches_reference(
+      self,
+      xnp: enp.NpModule,
+      dtype_name: str,
+      values: npt.ArrayLike,
+  ) -> None:
+    numpy_dtype = np.dtype(dtype_name)
+    needs_x64 = numpy_dtype == np.dtype(np.float64)
+    expected_numpy = np.asarray(values, dtype=numpy_dtype)
+
+    with _maybe_enable_jax_x64(xnp, needs_x64):
+      reference = _to_backend_array(np.zeros((2, 3), dtype=numpy_dtype), xnp)
+      result = gnm_common.asarray_like(values, reference)
+
+    self.assertIs(enp.get_np_module(result), xnp)
+    self.assertEqual(result.dtype, reference.dtype)
+    self.assertEqual(tuple(result.shape), expected_numpy.shape)
+    np.testing.assert_array_equal(gnm_common.to_numpy(result), expected_numpy)
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      case=(
+          (np.array([0, 2, 1], dtype=np.int64), np.int32, np.dtype(np.int32)),
+          ([0, 2, 1], np.int32, np.dtype(np.int32)),
+          ([3, 1], np.dtype('int32'), np.dtype(np.int32)),
+          ((1, 0), 'int32', np.dtype(np.int32)),
+          (4, np.int32, np.dtype(np.int32)),
+          (np.int64(4), np.int32, np.dtype(np.int32)),
+          (np.empty((0,), dtype=np.int32), np.int32, np.dtype(np.int32)),
+          (
+              np.array([1.0, 2.5], dtype=np.float32),
+              np.float64,
+              np.dtype(np.float64),
+          ),
+      ),
+  )
+  def test_explicit_dtype_overrides_reference_dtype(
+      self,
+      xnp: enp.NpModule,
+      case: tuple[npt.ArrayLike, npt.DTypeLike, np.dtype[np.generic]],
+  ) -> None:
+    values, requested_dtype, expected_numpy_dtype = case
+    expected_numpy = np.asarray(values, dtype=expected_numpy_dtype)
+
+    with _maybe_enable_jax_x64(xnp, True):
+      reference = _to_backend_array(np.zeros((2, 3), dtype=np.float32), xnp)
+      result = gnm_common.asarray_like(values, reference, dtype=requested_dtype)
+
+    self.assertIs(enp.get_np_module(result), xnp)
+    self.assertEqual(enp.lazy.as_np_dtype(result.dtype), expected_numpy_dtype)
+    self.assertEqual(tuple(result.shape), expected_numpy.shape)
+    np.testing.assert_array_equal(gnm_common.to_numpy(result), expected_numpy)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_int32_result_selects_elements_with_take(
+      self, xnp: enp.NpModule
+  ) -> None:
+    data_numpy = np.arange(24, dtype=np.float32).reshape(2, 4, 3)
+    data = _to_backend_array(data_numpy, xnp)
+
+    indices_1d_numpy = np.array([2, 0, 2, 3], dtype=np.int32)
+    indices_1d = gnm_common.asarray_like(indices_1d_numpy, data, dtype=np.int32)
+    taken_1d = gnm_common.take(data, indices_1d, axis=-2, xnp=xnp)
+    self.assertIs(enp.get_np_module(taken_1d), xnp)
+    self.assertEqual(taken_1d.dtype, data.dtype)
+    np.testing.assert_array_equal(
+        gnm_common.to_numpy(taken_1d),
+        np.take(data_numpy, indices_1d_numpy, axis=-2),
+    )
+
+    indices_2d_list = [[3, 1], [0, 2]]
+    indices_2d = gnm_common.asarray_like(indices_2d_list, data, dtype=np.int32)
+    taken_2d = gnm_common.take(data, indices_2d, axis=-2, xnp=xnp)
+    self.assertIs(enp.get_np_module(taken_2d), xnp)
+    self.assertEqual(taken_2d.dtype, data.dtype)
+    np.testing.assert_array_equal(
+        gnm_common.to_numpy(taken_2d),
+        np.take(data_numpy, np.array(indices_2d_list, dtype=np.int32), axis=-2),
+    )
+
+  def test_unsupported_reference_raises_type_error(self) -> None:
+    unsupported_reference: Any = [0.0, 0.0]
+    with self.assertRaisesRegex(TypeError, 'Cannot infer'):
+      gnm_common.asarray_like([1.0, 2.0], unsupported_reference)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_invalid_dtype_raises_type_error(self, xnp: enp.NpModule) -> None:
+    reference = _to_backend_array(np.zeros((2,), dtype=np.float32), xnp)
+    with self.assertRaisesRegex(TypeError, 'not understood|Cannot convert'):
+      gnm_common.asarray_like([1.0, 2.0], reference, dtype='not_a_dtype')
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_ragged_values_raises_value_error(self, xnp: enp.NpModule) -> None:
+    reference = _to_backend_array(np.zeros((2,), dtype=np.float32), xnp)
+    with self.assertRaisesRegex(
+        ValueError, 'inhomogeneous|non-rectangular|expected sequence'
+    ):
+      gnm_common.asarray_like([[1.0, 2.0], [3.0]], reference)
+
+  def test_pytorch_unmapped_dtype_raises_key_error(self) -> None:
+    reference = torch.zeros((1,), dtype=torch.float32)
+    with self.assertRaisesRegex(KeyError, r"dtype\('<U'\)"):
+      gnm_common.asarray_like(['a'], reference, dtype=np.str_)
 
 
 if __name__ == '__main__':
