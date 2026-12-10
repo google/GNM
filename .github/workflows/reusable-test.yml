@@ -18,10 +18,14 @@ on:
         default: ""
 
 jobs:
-  test:
-    name: Test
+  test-matrix:
+    name: Test (Python ${{ matrix.python-version }})
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
 
     defaults:
       run:
@@ -31,10 +35,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # ratchet:actions/checkout@v7.0.0
 
-      - name: Set up Python 3.13
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # ratchet:actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python-version }}
           cache: "pip"
 
       - name: Install google-gnm package
@@ -61,4 +65,19 @@ jobs:
             python -m pytest -vv --ignore="${TEST_PATH}/${IGNORE_SUBDIR}" "${TEST_PATH}"
           else
             python -m pytest -vv "${TEST_PATH}"
+          fi
+
+  test:
+    name: Test
+    needs: [test-matrix]
+    # Run even if a matrix job fails or is cancelled so the gate fails
+    # instead of being skipped.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Python matrix succeeded
+        run: |
+          if [[ "${{ needs.test-matrix.result }}" != "success" ]]; then
+            exit 1
           fi

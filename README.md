@@ -49,12 +49,12 @@ gnm/
 
 ### 1. Prerequisites
 
-GNM is tested with **Python 3.13**. Before installing,
-create and activate a clean virtual environment using your preferred tool
-(e.g. mamba/conda, venv, uv, etc.):
+GNM requires **Python 3.12+** (tested with Python 3.12 and 3.13). Before
+installing, create and activate a clean virtual environment using your preferred
+tool (e.g. mamba/conda, venv, uv, etc.):
 
 ```bash
-mamba create -n gnm python=3.13
+mamba create -n gnm python=3.12
 mamba activate gnm
 ```
 
