@@ -16,94 +16,200 @@
 
 # pylint: disable=protected-access
 
+import io
+from typing import Any
+
 from absl.testing import absltest
+from absl.testing import parameterized
+from etils import epath
+from gnm import gnm_specs
 from gnm.shape import semantic_sampler
 import numpy as np
 
+_EXPECTED_EXPRESSION_DIMS_BY_VERSION_VALUE = {'2': 382, '3': 383}
+_EXPECTED_IDENTITY_DIM = 253
+_EXPRESSION_VERSION_TEST_CASES = [
+    (f'v{version.value}', version)
+    for version in semantic_sampler._EXPRESSION_DECODER_PATHS
+]
+_IDENTITY_VERSION_TEST_CASES = [
+    (f'v{version.value}', version)
+    for version in semantic_sampler._IDENTITY_DECODER_PATHS
+]
 
-class SamplerTest(absltest.TestCase):
+
+def _serialize_npz(**arrays: Any) -> bytes:
+  """Serializes arrays to in-memory `.npz` bytes."""
+  buffer = io.BytesIO()
+  np.savez(buffer, **arrays)
+  return buffer.getvalue()
+
+
+def _mock_virtual_file(virtual_path: str, content: bytes):
+  """Returns an `epath.testing.mock_epath` context serving `content`."""
+
+  def _fake_open(original_fn, path, mode='r', *args, **kwargs):
+    if str(path) == virtual_path:
+      return io.BytesIO(content)
+    return original_fn(path, mode, *args, **kwargs)
+
+  return epath.testing.mock_epath(open=_fake_open)
+
+
+class SamplerTest(parameterized.TestCase):
 
   @classmethod
   def setUpClass(cls):
     super().setUpClass()
-    cls.expression_sampler = semantic_sampler.ExpressionSampler()
-    cls.identity_sampler = semantic_sampler.IdentitySampler()
-    cls.expression_dim = cls.expression_sampler._decoder.output_shape[-1]
-    cls.identity_dim = cls.identity_sampler._decoder.output_shape[-1]
+    cls.expression_samplers = {
+        version: semantic_sampler.ExpressionSampler.from_local(version)
+        for version in semantic_sampler._EXPRESSION_DECODER_PATHS
+    }
+    cls.identity_samplers = {
+        version: semantic_sampler.IdentitySampler.from_local(version)
+        for version in semantic_sampler._IDENTITY_DECODER_PATHS
+    }
+    cls.expression_sampler = cls.expression_samplers[
+        gnm_specs.GNMMajorVersion.V3
+    ]
+    cls.identity_sampler = cls.identity_samplers[gnm_specs.GNMMajorVersion.V3]
 
-  def test_expression_sampler_sample_expression(self):
-    """Tests that ExpressionSampler can sample expressions."""
+  @parameterized.named_parameters(*_EXPRESSION_VERSION_TEST_CASES)
+  def test_expression_sampler_sample_expression(self, version):
+    """Tests that ExpressionSampler.from_local samples expected dimensions."""
     num_samples = 3
-    class_label_index = semantic_sampler.Expression.SURPRISE
-    generated_expressions = self.expression_sampler.sample_expression(
-        class_label_index, num_samples
+    expected_dim = _EXPECTED_EXPRESSION_DIMS_BY_VERSION_VALUE[version.value]
+    sampler = self.expression_samplers[version]
+    generated_expressions = sampler.sample_expression(
+        semantic_sampler.Expression.SURPRISE, num_samples
     )
-    self.assertEqual(
-        generated_expressions.shape, (num_samples, self.expression_dim)
-    )
+    self.assertEqual(generated_expressions.shape, (num_samples, expected_dim))
 
-  def test_expression_sampler_blend_expressions(self):
-    """Tests that ExpressionSampler can blend expressions."""
+  @parameterized.named_parameters(*_EXPRESSION_VERSION_TEST_CASES)
+  def test_expression_sampler_blend_expressions(self, version):
+    """Tests that ExpressionSampler.from_local blends expected dimensions."""
+    expected_dim = _EXPECTED_EXPRESSION_DIMS_BY_VERSION_VALUE[version.value]
+    sampler = self.expression_samplers[version]
     class_weights = {
         semantic_sampler.Expression.SURPRISE: 0.5,
         semantic_sampler.Expression.HAPPY: 0.5,
-    }  # surprise and happy
-    blended_expression = self.expression_sampler.blend_expressions(
-        class_weights
-    )
-    self.assertEqual(blended_expression.shape, (self.expression_dim,))
+    }
+    blended_expression = sampler.blend_expressions(class_weights)
+    self.assertEqual(blended_expression.shape, (expected_dim,))
 
-  def test_expression_sampler_randomize_expressions(self):
-    """Tests that ExpressionSampler can randomize expressions."""
+  @parameterized.named_parameters(*_EXPRESSION_VERSION_TEST_CASES)
+  def test_expression_sampler_randomize_expressions(self, version):
+    """Tests that ExpressionSampler.from_local randomizes expressions."""
     num_samples = 5
-    random_expressions = self.expression_sampler.randomize_expressions(
+    expected_dim = _EXPECTED_EXPRESSION_DIMS_BY_VERSION_VALUE[version.value]
+    sampler = self.expression_samplers[version]
+    random_expressions = sampler.randomize_expressions(
         num_samples, rng=np.random.default_rng(42)
     )
-    self.assertEqual(
-        random_expressions.shape, (num_samples, self.expression_dim)
-    )
+    self.assertEqual(random_expressions.shape, (num_samples, expected_dim))
     # Mean per-dimension variance across the batch (0 if rows are identical).
     self.assertGreater(np.var(random_expressions, axis=0).mean(), 1e-2)
 
-  def test_identity_sampler_sample_identity(self):
-    """Tests that IdentitySampler can sample identities."""
+  @parameterized.named_parameters(*_IDENTITY_VERSION_TEST_CASES)
+  def test_identity_sampler_sample_identity(self, version):
+    """Tests that IdentitySampler.from_local samples expected dimensions."""
     num_samples = 2
-    gender_class = semantic_sampler.Gender.FEMALE
-    ethnicity_class = semantic_sampler.Ethnicity.MIDDLE_EASTERN
-    generated_identities = self.identity_sampler.sample_identity(
-        gender_class, ethnicity_class, num_samples
+    sampler = self.identity_samplers[version]
+    generated_identities = sampler.sample_identity(
+        semantic_sampler.Gender.FEMALE,
+        semantic_sampler.Ethnicity.MIDDLE_EASTERN,
+        num_samples,
     )
     self.assertEqual(
-        generated_identities.shape, (num_samples, self.identity_dim)
+        generated_identities.shape, (num_samples, _EXPECTED_IDENTITY_DIM)
     )
 
-  def test_identity_sampler_blend_identities(self):
-    """Tests that IdentitySampler can blend identities."""
+  @parameterized.named_parameters(*_IDENTITY_VERSION_TEST_CASES)
+  def test_identity_sampler_blend_identities(self, version):
+    """Tests that IdentitySampler.from_local blends expected dimensions."""
     num_samples = 1
+    sampler = self.identity_samplers[version]
     gender_weights = {
         semantic_sampler.Gender.FEMALE: 0.5,
         semantic_sampler.Gender.MALE: 0.5,
-    }  # Female and Male
+    }
     ethnicity_weights = {
         semantic_sampler.Ethnicity.MIDDLE_EASTERN: 0.25,
         semantic_sampler.Ethnicity.ASIAN: 0.25,
         semantic_sampler.Ethnicity.WHITE: 0.25,
         semantic_sampler.Ethnicity.BLACK: 0.25,
-    }  # All ethnicities
-    blended_identity = self.identity_sampler.blend_identities(
+    }
+    blended_identity = sampler.blend_identities(
         gender_weights, ethnicity_weights, num_samples
     )
-    self.assertEqual(blended_identity.shape, (num_samples, self.identity_dim))
+    self.assertEqual(
+        blended_identity.shape, (num_samples, _EXPECTED_IDENTITY_DIM)
+    )
 
-  def test_identity_sampler_randomize_identities(self):
-    """Tests that IdentitySampler can randomize identities."""
+  @parameterized.named_parameters(*_IDENTITY_VERSION_TEST_CASES)
+  def test_identity_sampler_randomize_identities(self, version):
+    """Tests that IdentitySampler.from_local randomizes identities."""
     num_samples = 5
-    random_identities = self.identity_sampler.randomize_identities(
+    sampler = self.identity_samplers[version]
+    random_identities = sampler.randomize_identities(
         num_samples, rng=np.random.default_rng(42)
     )
-    self.assertEqual(random_identities.shape, (num_samples, self.identity_dim))
+    self.assertEqual(
+        random_identities.shape, (num_samples, _EXPECTED_IDENTITY_DIM)
+    )
     # Mean per-dimension variance across the batch (0 if rows are identical).
     self.assertGreater(np.var(random_identities, axis=0).mean(), 1e-1)
+
+  def test_from_local_rejects_unsupported_expression_versions(self):
+    """Tests that ExpressionSampler.from_local rejects unsupported versions."""
+    unsupported = [
+        version
+        for version in gnm_specs.GNMMajorVersion
+        if version not in semantic_sampler._EXPRESSION_DECODER_PATHS
+    ]
+    if not unsupported:
+      self.skipTest('All GNMMajorVersion values are configured.')
+    for version in unsupported:
+      with self.subTest(version=version):
+        with self.assertRaises(ValueError):
+          semantic_sampler.ExpressionSampler.from_local(version)
+
+  def test_from_local_rejects_unsupported_identity_versions(self):
+    """Tests that IdentitySampler.from_local rejects unsupported versions."""
+    unsupported = [
+        version
+        for version in gnm_specs.GNMMajorVersion
+        if version not in semantic_sampler._IDENTITY_DECODER_PATHS
+    ]
+    if not unsupported:
+      self.skipTest('All GNMMajorVersion values are configured.')
+    for version in unsupported:
+      with self.subTest(version=version):
+        with self.assertRaises(ValueError):
+          semantic_sampler.IdentitySampler.from_local(version)
+
+  def test_from_custom_file_loads_samplers(self):
+    """Tests that from_custom_file loads expression and identity samplers."""
+    expression_sampler = semantic_sampler.ExpressionSampler.from_custom_file(
+        semantic_sampler._EXPRESSION_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+    )
+    identity_sampler = semantic_sampler.IdentitySampler.from_custom_file(
+        semantic_sampler._IDENTITY_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+    )
+    self.assertEqual(
+        expression_sampler.sample_expression(
+            semantic_sampler.Expression.HAPPY, 1
+        ).shape,
+        (1, _EXPECTED_EXPRESSION_DIMS_BY_VERSION_VALUE['3']),
+    )
+    self.assertEqual(
+        identity_sampler.sample_identity(
+            semantic_sampler.Gender.FEMALE,
+            semantic_sampler.Ethnicity.ASIAN,
+            1,
+        ).shape,
+        (1, _EXPECTED_IDENTITY_DIM),
+    )
 
   def test_deterministic_sampling(self):
     """Tests that sampling with an explicit RNG is deterministic."""
@@ -173,6 +279,113 @@ class SamplerTest(absltest.TestCase):
             self.identity_sampler.randomize_identities(3, rng=None),
         )
     )
+
+  def test_to_categorical_encodes_valid_indices(self):
+    """Tests that _to_categorical encodes valid indices as float32 one-hot."""
+    result = semantic_sampler._to_categorical([0, 2, 1], num_classes=3)
+    np.testing.assert_array_equal(
+        result, np.eye(3, dtype=np.float32)[[0, 2, 1]]
+    )
+
+  @parameterized.named_parameters(
+      ('zero_classes', [0], 0),
+      ('index_equals_num_classes', [3], 3),
+      ('negative_index', [-1], 3),
+  )
+  def test_to_categorical_rejects_invalid_inputs(self, indices, num_classes):
+    """Tests that _to_categorical raises ValueError on invalid inputs."""
+    with self.assertRaises(ValueError):
+      semantic_sampler._to_categorical(indices, num_classes=num_classes)
+
+  def test_mlp_decoder_decodes_byte_activations(self):
+    """Tests that _MlpDecoder loads via epath and decodes byte activations."""
+    model_bytes = _serialize_npz(
+        latent_dim=2,
+        condition_dim=1,
+        activations=np.array([b'relu', b'linear']),
+        kernel_0=np.ones((3, 2), dtype=np.float32),
+        bias_0=np.array([-10.0, 1.0], dtype=np.float32),
+        kernel_1=np.eye(2, dtype=np.float32),
+        bias_1=np.zeros(2, dtype=np.float32),
+    )
+    with _mock_virtual_file('/virtual/valid_bytes.npz', model_bytes):
+      decoder = semantic_sampler._MlpDecoder('/virtual/valid_bytes.npz')
+    output = decoder.predict(
+        [np.ones((1, 2), dtype=np.float32), np.ones((1, 1), dtype=np.float32)]
+    )
+    np.testing.assert_allclose(output, [[0.0, 4.0]])
+
+  def test_mlp_decoder_casts_float64_weights_to_float32(self):
+    """Tests that _MlpDecoder casts float64 weights to float32."""
+    model_bytes = _serialize_npz(
+        latent_dim=2,
+        condition_dim=1,
+        activations=np.array(['linear']),
+        kernel_0=np.ones((3, 2), dtype=np.float64),
+        bias_0=np.zeros(2, dtype=np.float64),
+    )
+    with _mock_virtual_file('/virtual/float64.npz', model_bytes):
+      float64_output = semantic_sampler._MlpDecoder(
+          '/virtual/float64.npz'
+      ).predict(
+          [np.ones((1, 2), dtype=np.float32), np.ones((1, 1), dtype=np.float32)]
+      )
+    self.assertEqual(float64_output.dtype, np.float32)
+
+  def test_mlp_decoder_rejects_non_npz_archive(self):
+    """Tests that _MlpDecoder rejects non-zip files such as legacy .h5 files."""
+    with _mock_virtual_file('/virtual/legacy.h5', b'\x89HDF\r\n\x1a\n'):
+      with self.assertRaisesRegex(
+          ValueError, 'Expected an .npz decoder archive'
+      ):
+        semantic_sampler._MlpDecoder('/virtual/legacy.h5')
+
+  @parameterized.named_parameters(
+      (
+          'unsupported_activation',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array(['tanh']),
+              kernel_0=np.ones((3, 2), dtype=np.float32),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+      (
+          'mismatched_input_dim',
+          dict(
+              latent_dim=10,
+              condition_dim=1,
+              activations=np.array(['linear']),
+              kernel_0=np.ones((3, 2), dtype=np.float32),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+      (
+          'empty_layers',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array([], dtype=str),
+          ),
+      ),
+      (
+          'complex_weights',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array(['relu']),
+              kernel_0=np.ones((3, 2), dtype=np.complex64),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+  )
+  def test_mlp_decoder_rejects_invalid_schema(self, model_arrays):
+    """Tests that _MlpDecoder raises ValueError on invalid archive schemas."""
+    model_bytes = _serialize_npz(**model_arrays)
+    with _mock_virtual_file('/virtual/invalid.npz', model_bytes):
+      with self.assertRaises(ValueError):
+        semantic_sampler._MlpDecoder('/virtual/invalid.npz')
 
 
 if __name__ == '__main__':
