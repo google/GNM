@@ -678,6 +678,17 @@ def compute_pose_correctives_from_rotation_matrices[ArrayT: Any](
       pose_features, (num_joints * 9,), rotation_matrices, 3
   )
 
+  if enp.lazy.is_tf_xnp(xnp):
+    tf = enp.lazy.tf
+    if tf.is_symbolic_tensor(pose_correctives_regressor):
+      pose_basis = tf.reshape(pose_correctives_regressor, (-1, num_vertices, 3))
+    else:
+      with tf.init_scope():
+        pose_basis = tf.reshape(
+            pose_correctives_regressor, (-1, num_vertices, 3)
+        )
+    return _apply_linear_basis(pose_features, pose_basis, xnp)
+
   pose_deltas = xnp.einsum(
       '...f,fv->...v',
       pose_features,
@@ -771,6 +782,46 @@ def _apply_linear_basis[ArrayT: Any](
 ) -> jt.Float[ArrayT, '...']:
   """Applies a linear basis, optimizing constant batches via broadcasting."""
   batch_dims = params.shape[:-1]
+
+  if (
+      enp.lazy.is_tf_xnp(xnp)
+      and len(basis.shape) == 3
+      and basis.shape[2] is not None
+      and basis.shape[2] > 1
+      and all(dim is not None for dim in batch_dims)
+      and math.prod(batch_dims) == 1
+  ):
+    tf = enp.lazy.tf
+    # Contract via batch_size = basis.shape[2] (e.g. 3 for x/y/z) so CPU
+    # BatchMatMulV2 routes through WorkSharder (which honors tf.data's
+    # max_intra_op_parallelism=1) rather than SingleBatchParallelMatMulKernel
+    # (which ignores max_intra_op_parallelism and contends on the global Eigen
+    # threadpool across tf.data workers).
+    result_dtype = tf.dtypes.as_dtype(xnp.result_type(params, basis))
+    num_channels = int(basis.shape[2])
+    if tf.is_symbolic_tensor(basis):
+      basis_transposed = tf.transpose(tf.cast(basis, result_dtype), (2, 0, 1))
+    else:
+      with tf.init_scope():
+        basis_transposed = tf.transpose(tf.cast(basis, result_dtype), (2, 0, 1))
+    feature_dim = (
+        int(params.shape[-1])
+        if params.shape[-1] is not None
+        else tf.shape(params)[-1]
+    )
+    params_flat = tf.reshape(tf.cast(params, result_dtype), (1, 1, feature_dim))
+    deltas = tf.transpose(
+        tf.squeeze(tf.linalg.matmul(params_flat, basis_transposed), axis=1),
+        (1, 0),
+    )
+    if batch_dims:
+      num_outputs = (
+          int(basis.shape[1])
+          if basis.shape[1] is not None
+          else tf.shape(deltas)[0]
+      )
+      deltas = tf.reshape(deltas, (*batch_dims, num_outputs, num_channels))
+    return deltas
 
   has_batch = batch_dims and (0 not in params.shape)
   if (

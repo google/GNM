@@ -687,6 +687,119 @@ class ApplyLinearBasisTest(parameterized.TestCase):
     np.testing.assert_allclose(result, expected)
     self.assertEqual(result.shape, (2, 3, 4, 3))
 
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='unbatched_float32',
+          params_shape=(16,),
+          basis_shape=(16, 32, 3),
+          params_dtype=np.float32,
+          basis_dtype=np.float32,
+      ),
+      dict(
+          testcase_name='batch_one_float32',
+          params_shape=(1, 16),
+          basis_shape=(16, 32, 3),
+          params_dtype=np.float32,
+          basis_dtype=np.float32,
+      ),
+      dict(
+          testcase_name='unbatched_mixed_float32_float64',
+          params_shape=(16,),
+          basis_shape=(16, 32, 3),
+          params_dtype=np.float32,
+          basis_dtype=np.float64,
+      ),
+      dict(
+          testcase_name='batched_multi_sample',
+          params_shape=(4, 16),
+          basis_shape=(16, 32, 3),
+          params_dtype=np.float32,
+          basis_dtype=np.float32,
+      ),
+      dict(
+          testcase_name='unbatched_empty_features',
+          params_shape=(0,),
+          basis_shape=(0, 8, 3),
+          params_dtype=np.float32,
+          basis_dtype=np.float32,
+      ),
+  )
+  def test_apply_linear_basis_tensorflow_matches_einsum(
+      self,
+      params_shape: tuple[int, ...],
+      basis_shape: tuple[int, ...],
+      params_dtype: np.dtype,
+      basis_dtype: np.dtype,
+  ):
+    tf = enp.lazy.tf
+    random_generator = np.random.default_rng(42)
+    params_np = random_generator.normal(size=params_shape).astype(params_dtype)
+    basis_np = random_generator.normal(size=basis_shape).astype(basis_dtype)
+    expected = np.einsum('...i,ijk->...jk', params_np, basis_np)
+    atol = 1e-12 if expected.dtype == np.float64 else 1e-5
+
+    basis_tf = tf.convert_to_tensor(basis_np)
+    eager_result = np.asarray(
+        gnm_common._apply_linear_basis(
+            tf.convert_to_tensor(params_np), basis_tf, enp.lazy.tnp
+        )
+    )
+    self.assertEqual(eager_result.dtype, expected.dtype)
+    self.assertEqual(eager_result.shape, expected.shape)
+    np.testing.assert_allclose(eager_result, expected, rtol=1e-6, atol=atol)
+
+    @tf.function
+    def traced_apply(params_tensor):
+      return gnm_common._apply_linear_basis(
+          params_tensor, basis_tf, enp.lazy.tnp
+      )
+
+    traced_result = np.asarray(traced_apply(tf.convert_to_tensor(params_np)))
+    self.assertEqual(traced_result.dtype, expected.dtype)
+    self.assertEqual(traced_result.shape, expected.shape)
+    np.testing.assert_allclose(traced_result, expected, rtol=1e-6, atol=atol)
+
+  def test_pose_correctives_tensorflow_matches_einsum(self):
+    tf = enp.lazy.tf
+    random_generator = np.random.default_rng(7)
+    num_joints = 5
+    num_vertices = 24
+    rotations_np = random_generator.normal(size=(num_joints, 3, 3)).astype(
+        np.float32
+    )
+    regressor_np = random_generator.normal(
+        size=(num_joints * 9, num_vertices * 3)
+    ).astype(np.float64)
+    template_np = np.zeros((num_vertices, 3), dtype=np.float64)
+
+    expected = gnm_common.compute_pose_correctives_from_rotation_matrices(
+        rotation_matrices=rotations_np,
+        pose_correctives_regressor=regressor_np,
+        template_vertex_positions=template_np,
+        num_joints=num_joints,
+        num_vertices=num_vertices,
+    )
+
+    regressor_tf = tf.convert_to_tensor(regressor_np)
+    template_tf = tf.convert_to_tensor(template_np)
+
+    @tf.function
+    def traced_pose_correctives(rotations_tensor):
+      return gnm_common.compute_pose_correctives_from_rotation_matrices(
+          rotation_matrices=rotations_tensor,
+          pose_correctives_regressor=regressor_tf,
+          template_vertex_positions=template_tf,
+          num_joints=num_joints,
+          num_vertices=num_vertices,
+      )
+
+    actual = np.asarray(
+        traced_pose_correctives(tf.convert_to_tensor(rotations_np))
+    )
+    self.assertEqual(actual.dtype, expected.dtype)
+    self.assertEqual(actual.shape, expected.shape)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
 
 if __name__ == '__main__':
   absltest.main()
