@@ -35,20 +35,30 @@ Usage:
     ```
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import enum
+import io
+from typing import Self
+import zipfile
+
 from etils import epath
+from gnm import gnm_specs
 import numpy as np
-import tensorflow as tf
 
 _pkg = __package__ or 'gnm.shape'
 _DATA_DIR = epath.resource_path(_pkg) / 'data'
-_EXPRESSION_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.h5'
-)
+_EXPRESSION_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: (
+        _DATA_DIR / 'semantic_sampler' / 'expression_decoder_model.npz'
+    ),
+}
 _IDENTITY_DECODER_PATH = (
-    _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.h5'
+    _DATA_DIR / 'semantic_sampler' / 'identity_decoder_model.npz'
 )
+_IDENTITY_DECODER_PATHS: Mapping[gnm_specs.GNMMajorVersion, epath.Path] = {
+    gnm_specs.GNMMajorVersion.V3: _IDENTITY_DECODER_PATH,
+}
+_SUPPORTED_ACTIVATIONS = frozenset({'relu', 'linear'})
 
 
 class Gender(enum.IntEnum):
@@ -97,9 +107,114 @@ def _get_rng(rng: np.random.Generator | None) -> np.random.Generator:
   return rng if rng is not None else np.random.default_rng()
 
 
-def _decode(decoder: tf.keras.Model, *inputs: np.ndarray) -> np.ndarray:
-  """Evaluates a Keras decoder directly without `Model.predict` overhead."""
-  return np.asarray(decoder(list(inputs), training=False), dtype=np.float32)
+def _to_categorical(
+    indices: Sequence[int] | np.ndarray, num_classes: int
+) -> np.ndarray:
+  """Converts integer class indices to a float32 one-hot matrix."""
+  if num_classes <= 0:
+    raise ValueError(f'num_classes must be positive, got {num_classes}.')
+  class_indices = np.asarray(indices, dtype=int)
+  if class_indices.ndim != 1:
+    raise ValueError(
+        f'indices must be 1D, got shape {class_indices.shape}.'
+    )
+  if np.any((class_indices < 0) | (class_indices >= num_classes)):
+    raise ValueError(
+        f'indices must be in [0, {num_classes}), got {class_indices.tolist()}.'
+    )
+  one_hot = np.zeros((len(class_indices), num_classes), dtype=np.float32)
+  one_hot[np.arange(len(class_indices)), class_indices] = 1.0
+  return one_hot
+
+
+class _MlpDecoder:
+  """NumPy inference wrapper for a Dense+ReLU MLP stored in an `.npz` file."""
+
+  def __init__(self, model_path: epath.PathLike) -> None:
+    with io.BytesIO(epath.Path(model_path).read_bytes()) as buffer:
+      if not zipfile.is_zipfile(buffer):
+        raise ValueError(
+            'Expected an .npz decoder archive (legacy .h5 Keras models are no '
+            f'longer supported): {model_path}'
+        )
+      buffer.seek(0)
+      loaded = np.load(buffer, allow_pickle=False)
+      if not isinstance(loaded, np.lib.npyio.NpzFile):
+        raise ValueError(
+            'Expected an .npz archive, got a single .npy array.'
+        )
+      with loaded as data:
+        self.latent_dim = int(data['latent_dim'])
+        self.condition_dim = int(data['condition_dim'])
+        activations = data['activations']
+        if self.latent_dim <= 0 or self.condition_dim <= 0:
+          raise ValueError(
+              'latent_dim and condition_dim must be positive, got '
+              f'{self.latent_dim} and {self.condition_dim}.'
+          )
+        if activations.ndim != 1 or len(activations) == 0:
+          raise ValueError('Decoder must define at least one layer.')
+        layers: list[tuple[np.ndarray, np.ndarray, str]] = []
+        expected_input_dim = self.latent_dim + self.condition_dim
+        for i, raw_activation in enumerate(activations):
+          if isinstance(raw_activation, (bytes, np.bytes_)):
+            activation = raw_activation.decode('utf-8')
+          else:
+            activation = str(raw_activation)
+          if activation not in _SUPPORTED_ACTIVATIONS:
+            raise ValueError(
+                f'Unsupported activation {activation!r} at layer {i}; '
+                f'expected one of {sorted(_SUPPORTED_ACTIVATIONS)}.'
+            )
+          kernel = np.asarray(data[f'kernel_{i}'])
+          bias = np.asarray(data[f'bias_{i}'])
+          if kernel.ndim != 2 or not (
+              np.issubdtype(kernel.dtype, np.floating)
+              or np.issubdtype(kernel.dtype, np.integer)
+          ):
+            raise ValueError(
+                f'kernel_{i} must be a 2D real numeric array, got shape '
+                f'{kernel.shape} and dtype {kernel.dtype}.'
+            )
+          if bias.ndim != 1 or not (
+              np.issubdtype(bias.dtype, np.floating)
+              or np.issubdtype(bias.dtype, np.integer)
+          ):
+            raise ValueError(
+                f'bias_{i} must be a 1D real numeric array, got shape '
+                f'{bias.shape} and dtype {bias.dtype}.'
+            )
+          if kernel.shape[0] != expected_input_dim:
+            raise ValueError(
+                f'kernel_{i} input dim {kernel.shape[0]} does not match '
+                f'expected {expected_input_dim}.'
+            )
+          if kernel.shape[1] != bias.shape[0]:
+            raise ValueError(
+                f'kernel_{i} output dim {kernel.shape[1]} does not match '
+                f'bias_{i} dim {bias.shape[0]}.'
+            )
+          layers.append((
+              kernel.astype(np.float32, copy=False),
+              bias.astype(np.float32, copy=False),
+              activation,
+          ))
+          expected_input_dim = kernel.shape[1]
+        self._layers = layers
+
+  @property
+  def output_shape(self) -> tuple[None, int]:
+    return (None, self._layers[-1][0].shape[-1])
+
+  def predict(self, inputs: Sequence[np.ndarray]) -> np.ndarray:
+    output = np.concatenate(
+        [np.asarray(array, dtype=np.float32) for array in inputs], axis=-1
+    )
+    for kernel, bias, activation in self._layers:
+      output = output @ kernel + bias
+      if activation == 'relu':
+        output = np.maximum(output, 0.0)
+    return output
 
 
 class ExpressionSampler:
@@ -107,31 +222,84 @@ class ExpressionSampler:
 
   def __init__(
       self,
-      decoder_model_path: str | None = None,
+      decoder_model_path: epath.PathLike | None = None,
       verbose: bool = False,
   ) -> None:
     """Initializes the ExpressionSampler class.
 
-    Loads the decoder model and stores parameters.
+    Prefer `from_local()` or `from_custom_file()` over direct instantiation.
 
     Args:
       decoder_model_path: Path to the saved decoder model file. If None, the
-        default model is loaded.
-      verbose: If True, prints a summary of the loaded decoder model.
+        default V3 model is loaded.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
     """
-    if decoder_model_path is None:
-      decoder_model_path = (
-          _EXPRESSION_DECODER_PATH  # pyrefly: ignore[bad-assignment]
-      )
-    self._decoder = tf.keras.models.load_model(
-        str(decoder_model_path), compile=False
+    model_path = (
+        _EXPRESSION_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+        if decoder_model_path is None
+        else decoder_model_path
     )
+    self._load_model(model_path, verbose=verbose)
+
+  @classmethod
+  def from_local(
+      cls,
+      version: gnm_specs.GNMMajorVersion,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an ExpressionSampler from a bundled local decoder model.
+
+    Args:
+      version: GNM major version selecting the bundled expression decoder.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An ExpressionSampler loaded with the requested version's decoder weights.
+
+    Raises:
+      ValueError: If `version` does not have a bundled expression decoder.
+    """
+    if version not in _EXPRESSION_DECODER_PATHS:
+      raise ValueError(
+          f'No expression decoder model for GNM version {version!r}.'
+      )
+    return cls.from_custom_file(
+        _EXPRESSION_DECODER_PATHS[version], verbose=verbose
+    )
+
+  @classmethod
+  def from_custom_file(
+      cls,
+      model_file: epath.PathLike,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an ExpressionSampler from a custom `.npz` decoder file.
+
+    Args:
+      model_file: Path to the `.npz` expression decoder archive.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An ExpressionSampler loaded with weights from `model_file`.
+    """
+    instance = cls.__new__(cls)
+    instance._load_model(model_file, verbose=verbose)
+    return instance
+
+  def _load_model(
+      self, model_file: epath.PathLike, *, verbose: bool = False
+  ) -> None:
+    self._decoder = _MlpDecoder(model_file)
     self._expression_names = tuple(member.name.lower() for member in Expression)
-    self._num_classes = self._decoder.inputs[1].shape[-1]
-    self._latent_dim = self._decoder.inputs[0].shape[-1]
+    self._num_classes = self._decoder.condition_dim
+    self._latent_dim = self._decoder.latent_dim
     if verbose:
       print('ExpressionSampler initialized and decoder model loaded.')
-      self._decoder.summary()
 
   @property
   def expression_names(self) -> tuple[str, ...]:
@@ -164,7 +332,7 @@ class ExpressionSampler:
       Array of generated expression vectors of shape (num_samples,
       expression_dim).
     """
-    class_one_hot = tf.keras.utils.to_categorical(
+    class_one_hot = _to_categorical(
         [class_label], num_classes=self._num_classes
     )
     class_one_hot = np.repeat(class_one_hot, num_samples, axis=0).astype(
@@ -176,7 +344,7 @@ class ExpressionSampler:
         'float32'
     )
 
-    generated_vectors = _decode(self._decoder, z_sample, class_one_hot)
+    generated_vectors = self._decoder.predict([z_sample, class_one_hot])
     class_name = self._expression_names[class_label]
     if verbose:
       print(
@@ -228,7 +396,7 @@ class ExpressionSampler:
 
       # Sample a single latent vector for each class
       z_sample = rng.normal(size=(1, self._latent_dim)).astype('float32')
-      class_one_hot = tf.keras.utils.to_categorical(
+      class_one_hot = _to_categorical(
           [class_index], num_classes=self._num_classes
       ).astype('float32')
 
@@ -237,8 +405,8 @@ class ExpressionSampler:
       blended_one_hot_label += class_one_hot * weight
 
     # Decode the blended latent vector and weighted average of one-hot labels
-    blended_expression = _decode(
-        self._decoder, blended_latent_vector, blended_one_hot_label
+    blended_expression = self._decoder.predict(
+        [blended_latent_vector, blended_one_hot_label]
     )
     if verbose:
       print(
@@ -299,7 +467,7 @@ class ExpressionSampler:
       latent_vectors[i] = weights @ z_samples
       one_hot_labels[i, chosen_classes] = weights
 
-    return _decode(self._decoder, latent_vectors, one_hot_labels)
+    return self._decoder.predict([latent_vectors, one_hot_labels])
 
 
 def _create_combined_one_hot_labels(
@@ -322,13 +490,13 @@ def _create_combined_one_hot_labels(
   """
   # Gender OHE (2 dimensions)
   gender_indices = raw_labels[:, 0].astype(int)
-  gender_ohe = tf.keras.utils.to_categorical(
+  gender_ohe = _to_categorical(
       gender_indices, num_classes=num_gender_classes
   )
 
   # Ethnicities OHE (4 dimensions).
   ethn_indices = raw_labels[:, 1].astype(int)
-  ethn_ohe = tf.keras.utils.to_categorical(
+  ethn_ohe = _to_categorical(
       ethn_indices, num_classes=num_ethnicities_classes
   )
 
@@ -354,30 +522,82 @@ class IdentitySampler:
 
   def __init__(
       self,
-      decoder_model_path: str | None = None,
+      decoder_model_path: epath.PathLike | None = None,
       verbose: bool = False,
   ) -> None:
     """Initializes the IdentitySampler class.
 
-    Loads the decoder model and stores parameters.
+    Prefer `from_local()` or `from_custom_file()` over direct instantiation.
 
     Args:
       decoder_model_path: Path to the saved identity decoder model file. If
-        None, the default model is loaded.
-      verbose: If True, prints a summary of the loaded decoder model.
+        None, the default V3 model is loaded.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
     """
-    if decoder_model_path is None:
-      decoder_model_path = (
-          _IDENTITY_DECODER_PATH  # pyrefly: ignore[bad-assignment]
+    model_path = (
+        _IDENTITY_DECODER_PATHS[gnm_specs.GNMMajorVersion.V3]
+        if decoder_model_path is None
+        else decoder_model_path
+    )
+    self._load_model(model_path, verbose=verbose)
+
+  @classmethod
+  def from_local(
+      cls,
+      version: gnm_specs.GNMMajorVersion,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an IdentitySampler from a bundled local decoder model.
+
+    Args:
+      version: GNM major version selecting the bundled identity decoder.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An IdentitySampler loaded with the requested version's decoder weights.
+
+    Raises:
+      ValueError: If `version` does not have a bundled identity decoder.
+    """
+    if version not in _IDENTITY_DECODER_PATHS:
+      raise ValueError(
+          f'No identity decoder model for GNM version {version!r}.'
       )
-    self._decoder = tf.keras.models.load_model(
-        str(decoder_model_path), compile=False
+    return cls.from_custom_file(
+        _IDENTITY_DECODER_PATHS[version], verbose=verbose
     )
 
-    self._condition_dim = self._decoder.inputs[1].shape[-1]
+  @classmethod
+  def from_custom_file(
+      cls,
+      model_file: epath.PathLike,
+      *,
+      verbose: bool = False,
+  ) -> Self:
+    """Creates an IdentitySampler from a custom `.npz` decoder file.
+
+    Args:
+      model_file: Path to the `.npz` identity decoder archive.
+      verbose: If True, prints a confirmation message after loading the decoder
+        model.
+
+    Returns:
+      An IdentitySampler loaded with weights from `model_file`.
+    """
+    instance = cls.__new__(cls)
+    instance._load_model(model_file, verbose=verbose)
+    return instance
+
+  def _load_model(
+      self, model_file: epath.PathLike, *, verbose: bool = False
+  ) -> None:
+    self._decoder = _MlpDecoder(model_file)
+    self._condition_dim = self._decoder.condition_dim
     if verbose:
       print('IdentitySampler initialized and decoder model loaded.')
-      self._decoder.summary()
 
   def sample_identity(
       self,
@@ -415,7 +635,7 @@ class IdentitySampler:
         'float32'
     )
 
-    generated_vectors = _decode(self._decoder, z_sample, labels_for_decoder)
+    generated_vectors = self._decoder.predict([z_sample, labels_for_decoder])
     gender_name = self._GENDER_LABEL_MAP.get(
         gender_class, f'Unknown Gender {gender_class}'
     )
@@ -492,7 +712,7 @@ class IdentitySampler:
         (1, self._NUM_GENDER_CLASSES), dtype='float32'
     )
     for class_index, weight in normalized_gender_weights.items():
-      gender_one_hot = tf.keras.utils.to_categorical(
+      gender_one_hot = _to_categorical(
           [class_index], num_classes=self._NUM_GENDER_CLASSES
       ).astype('float32')
       blended_gender_ohe += gender_one_hot * weight
@@ -501,7 +721,7 @@ class IdentitySampler:
         (1, self._NUM_ETHNICITIES_CLASSES), dtype='float32'
     )
     for class_index, weight in normalized_ethnicity_weights.items():
-      ethnicity_one_hot = tf.keras.utils.to_categorical(
+      ethnicity_one_hot = _to_categorical(
           [class_index], num_classes=self._NUM_ETHNICITIES_CLASSES
       ).astype('float32')
       blended_ethnicity_ohe += ethnicity_one_hot * weight
@@ -516,7 +736,7 @@ class IdentitySampler:
         'float32'
     )
 
-    blended_identities = _decode(self._decoder, z_sample, labels_for_decoder)
+    blended_identities = self._decoder.predict([z_sample, labels_for_decoder])
     if verbose:
       print(
           f'Generated {num_samples} blended identity vectors from gender'
@@ -559,7 +779,7 @@ class IdentitySampler:
         size=(num_samples, self._LATENT_DIM)
     ).astype(np.float32)
 
-    return _decode(self._decoder, latent_vectors, labels_for_decoder)
+    return self._decoder.predict([latent_vectors, labels_for_decoder])
 
   def explain_classes(self) -> Mapping[str, Mapping[int, str]]:
     """Returns a dictionary mapping class indices to identity attributes.
