@@ -478,6 +478,34 @@ class GNMMeshRendererTest(parameterized.TestCase):
       self.assertEqual(mock_params.update.call_count, 2)
       self.assertEqual(mock_render.call_count, 3)
 
+  def test_spp_antialiasing_preserves_fractional_alpha_without_dark_halo(self):
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(64, 64)
+        )
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(
+        self.gnm_np,
+        texture=None,
+        multisample_antialiasing=1,
+        vertex_colors=np.ones_like(vertices, dtype=np.float32),
+        include_shading=False,
+        spp=4,
+    )
+    output = renderer.render(
+        vertices=vertices,
+        world_to_camera=world_to_camera,
+        camera_to_image=camera_to_image,
+        image_size=(64, 64),
+    )
+    # Silhouette pixels must have fractional alpha (not binarized to {0, 1}).
+    fractional_mask = (output.alpha > 0.0) & (output.alpha < 1.0)
+    self.assertTrue(np.any(fractional_mask))
+    # Unshaded white mesh over white background must stay white at edges.
+    composited = output.composite(background=1.0, dtype=np.float32)
+    np.testing.assert_allclose(composited, 1.0, atol=1e-2)
+    renderer.close()
+
   def test_real_render_multi_frame(self):
     """Tests real Mitsuba rendering on multiple frames."""
     self.assertEqual(
@@ -680,6 +708,36 @@ class GNMMeshRendererTest(parameterized.TestCase):
     )
     self.assertEqual(output_batched_texture.image.shape, (1, 32, 32, 3))
     renderer_batched_texture.close()
+
+  def test_per_frame_textures_replace_cached_bitmaps_with_spp(self):
+    # With spp=4, bitmaps are cached at a sqrt(spp)-scaled resolution, which
+    # texture updates must evict.
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(32, 32)
+        )
+    )
+    dark_then_bright = np.stack([
+        np.full((8, 8, 3), 0.1, dtype=np.float32),
+        np.full((8, 8, 3), 0.9, dtype=np.float32),
+    ])
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(
+        self.gnm_np,
+        texture={render_common.SKIN_UDIM_TILE: dark_then_bright},
+        include_shading=False,
+        spp=4,
+    )
+
+    output = renderer.render(
+        vertices=vertices,
+        world_to_camera=world_to_camera,
+        camera_to_image=camera_to_image,
+        image_size=(32, 32),
+    )
+
+    dark_frame, bright_frame = output.image.astype(np.float32)
+    self.assertGreater(bright_frame.mean(), 2.0 * dark_frame.mean())
+    renderer.close()
 
   def test_close_clears_resources(self):
     """Tests that close() clears cached scene, sensor, and params."""

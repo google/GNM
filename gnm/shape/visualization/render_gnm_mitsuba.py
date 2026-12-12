@@ -94,8 +94,8 @@ def render_gnm(
       should be UDIM tiles (see `gnm_udim.UdimTile`; GNM part names are
       deprecated), and the values should be arrays. All arrays should be float32
       [0-1], (..., H, W, 3).
-    multisample_antialiasing: Internally render with e.g., double resolution,
-      and then downsample for anti-aliasing.
+    multisample_antialiasing: Anti-aliasing factor; Mitsuba renders at native
+      resolution using `multisample_antialiasing**2` samples per pixel.
     background_color: Color for the background. Can either be a float [0, 1]
       (gray), an RGB tuple [0, 1], or a background image float [0, 1] or uint8
       [0, 255] shaped (..., H, W, 3).
@@ -122,6 +122,11 @@ def render_gnm(
     NotImplementedError: If camera_to_image contains non-square pixels
       (fx != fy) or skew.
   """
+  if multisample_antialiasing < 1:
+    raise ValueError(
+        'multisample_antialiasing must be >= 1, got'
+        f' {multisample_antialiasing}.'
+    )
   vertices, world_to_camera, camera_to_image = (
       render_common.resolve_gnm_camera_and_vertices(
           gnm_np,
@@ -132,18 +137,19 @@ def render_gnm(
           multiple_gnms=multiple_gnms,
       )
   )
-  # Ensure `renderer.close()` flushes the Mitsuba/Dr.Jit cache on exit.
+  # Ensure `renderer.close()` releases cached Mitsuba scene and bitmap state.
   with contextlib.closing(
       GNMMeshRenderer.from_gnm(
           gnm_np=gnm_np,
           triangles=triangles,
           texture=texture,
-          multisample_antialiasing=multisample_antialiasing,
+          multisample_antialiasing=1,
           vertex_colors=vertex_colors,
           include_shading=include_shading,
           ambient_light=ambient_light,
           backface_culling=backface_culling,
           verbose=verbose,
+          spp=multisample_antialiasing**2,
       )
   ) as renderer:
     render_output: MeshRenderOutput = renderer.render(

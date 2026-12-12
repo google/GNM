@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import dataclasses
+import math
 import threading
 from typing import Any, ClassVar, Self, TypeAlias
 
@@ -277,7 +278,7 @@ def _create_sensor_dict(
           'rfilter': {'type': 'box'},
       },
       'sampler': {
-          'type': 'independent',
+          'type': 'stratified',
           'sample_count': spp,
       },
   }
@@ -393,7 +394,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
   Attributes:
     ambient_light: Ambient light floor in [0, 1]. Defaults to 0.0.
     backface_culling: Whether to cull back-facing triangles. Defaults to True.
-    spp: Raytracing samples per pixel. Defaults to 4.
+    spp: Raytracing samples per pixel, stratified over a sqrt(spp) x sqrt(spp)
+      subpixel grid. Should be a perfect square; Mitsuba rounds other counts up
+      to the next one. Also raises the texture resolution limit by sqrt(spp).
+      Defaults to 4.
   """
 
   _progress_bar_desc: ClassVar[str] = 'Rendering (Mitsuba)'
@@ -439,7 +443,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
       ambient_light: Ambient light floor in [0, 1]. Defaults to 0.0.
       backface_culling: Whether to cull back-facing triangles. Defaults to True.
       verbose: Default flag controlling whether to display a progress bar.
-      spp: Raytracing samples per pixel. Defaults to 4.
+      spp: Raytracing samples per pixel, stratified over a sqrt(spp) x sqrt(spp)
+        subpixel grid. Should be a perfect square; Mitsuba rounds other counts
+        up to the next one. Also raises the texture resolution limit by
+        sqrt(spp). Defaults to 4.
 
     Returns:
       A new `GNMMeshRenderer` instance configured for `gnm_np`.
@@ -685,8 +692,11 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
         max_texture_dim=max_texture_dim,
     )
     if frame_textures is not None:
-      for tile in frame_textures:
-        self._cached_bitmaps.pop((tile, max_texture_dim), None)
+      self._cached_bitmaps = {
+          key: bitmap
+          for key, bitmap in self._cached_bitmaps.items()
+          if key[0] not in frame_textures
+      }
     if self._scene_params is not None and (
         vertex_colors is not None or frame_textures is not None
     ):
@@ -757,38 +767,35 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     with dr.suspend_grad():
       image_film = mi.render(self._scene, sensor=self._sensor, spp=self.spp)
 
-      foreground_rgb = dr.clip(image_film[..., :3], 0.0, 1.0)
-      raw_alpha = image_film[..., 3:4]
-      subpixel_alpha = dr.select(
-          raw_alpha > 0.0, dr.ones_like(raw_alpha), dr.zeros_like(raw_alpha)
-      )
-      premultiplied_rgb = foreground_rgb * subpixel_alpha
+      # Mitsuba's box-filtered RGBA film averages radiance (0 on misses) and
+      # validity flags across `spp` samples, yielding premultiplied RGB and
+      # fractional coverage alpha directly.
+      premultiplied_rgb = image_film[..., :3]
+      # Clip filter round-off so that alpha stays within [0, 1].
+      pixel_alpha = dr.clip(image_film[..., 3:4], 0.0, 1.0)
 
       if self.multisample_antialiasing > 1:
         premultiplied_rgb = dr.resample(
             premultiplied_rgb, shape=(height, width, 3), filter='box'
         )
-        msaa_alpha = dr.resample(
-            subpixel_alpha, shape=(height, width, 1), filter='box'
+        pixel_alpha = dr.resample(
+            pixel_alpha, shape=(height, width, 1), filter='box'
         )
-      else:
-        msaa_alpha = subpixel_alpha
 
-      safe_alpha = dr.maximum(msaa_alpha, 1e-6)
-      clipped_rgb = dr.clip(premultiplied_rgb / safe_alpha, 0.0, 1.0)
-      unpremultiplied_rgb = dr.select(
-          msaa_alpha > 0.0,
-          clipped_rgb,
-          dr.zeros_like(clipped_rgb),
-      )
+      # Premultiplied RGB is zero where alpha is zero, so dividing by 1 there
+      # keeps uncovered pixels black.
+      safe_alpha = dr.select(pixel_alpha > 0.0, pixel_alpha, 1.0)
+      unpremultiplied_rgb = dr.clip(premultiplied_rgb / safe_alpha, 0.0, 1.0)
+      dr.eval(unpremultiplied_rgb, pixel_alpha)
       frame_rgb = np.asarray(unpremultiplied_rgb, dtype=np.float32)
-      frame_alpha = np.asarray(msaa_alpha, dtype=np.float32)
+      frame_alpha = np.asarray(pixel_alpha, dtype=np.float32)
       del image_film
     return frame_rgb, frame_alpha
 
   def _get_tile_bitmap(self, tile: int, max_texture_dim: int) -> mi.Bitmap:
-    """Returns a cached `mi.Bitmap` for `tile` at `max_texture_dim`."""
-    cache_key = (tile, max_texture_dim)
+    """Returns a cached `mi.Bitmap` for `tile` scaled for `max_texture_dim`."""
+    effective_max_texture_dim = max_texture_dim * math.isqrt(self.spp)
+    cache_key = (tile, effective_max_texture_dim)
     cached_bitmap = self._cached_bitmaps.get(cache_key)
     if cached_bitmap is not None:
       return cached_bitmap
@@ -796,7 +803,7 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     texture_frame = self._active_textures[tile]
     bitmap = _prepare_texture_bitmap(
         texture_frame=texture_frame,
-        max_texture_dim=max_texture_dim,
+        max_texture_dim=effective_max_texture_dim,
     )
     self._cached_bitmaps[cache_key] = bitmap
     return bitmap
