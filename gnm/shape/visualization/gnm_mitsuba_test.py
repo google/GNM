@@ -128,6 +128,57 @@ class GNMMitsubaTest(parameterized.TestCase):
       self.assertTrue(mesh.has_texcoords())
     self.assertTrue(mesh.has_attribute('vertex_colors'))
 
+  @absltest.skipIf(
+      gnm_mitsuba.MITSUBA_USE_LEGACY_MESH_API,
+      'Requires the Mitsuba 3.10 mesh API.',
+  )
+  def test_create_mitsuba_mesh_with_position_index(self):
+    # Two triangles whose shared edge has a UV seam at position 2.
+    positions = np.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], dtype=np.float32
+    )
+    position_index = np.array([0, 1, 2, 3, 2], dtype=np.int32)
+    uvs = np.array([[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 1]], dtype=np.float32)
+    faces = np.array([[0, 1, 2], [1, 3, 4]], dtype=np.int32)
+
+    mesh = gnm_mitsuba.create_mitsuba_mesh(
+        vertices=positions,
+        faces=faces,
+        position_index=position_index,
+        texture_coordinates=uvs,
+    )
+
+    self.assertEqual(mesh.position_count(), 4)
+    self.assertEqual(mesh.vertex_count(), 5)
+    # Generated normals are per position, so the seam shares one normal.
+    np.testing.assert_allclose(
+        mesh.normals(), np.tile([0.0, 0.0, 1.0], (4, 1)), atol=1e-6
+    )
+
+  def test_create_mitsuba_mesh_legacy_api_expands_position_index(self):
+    positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    normals = np.tile(np.array([0, 0, 1], dtype=np.float32), (3, 1))
+    position_index = np.array([0, 1, 2, 2], dtype=np.int32)
+    self.enter_context(
+        mock.patch.object(gnm_mitsuba, 'MITSUBA_USE_LEGACY_MESH_API', True)
+    )
+    mock_legacy = self.enter_context(
+        mock.patch.object(gnm_mitsuba, '_create_mitsuba_mesh_legacy')
+    )
+
+    gnm_mitsuba.create_mitsuba_mesh(
+        vertices=positions,
+        faces=np.array([[0, 1, 2], [1, 3, 0]], dtype=np.int32),
+        position_index=position_index,
+        vertex_normals=normals,
+    )
+
+    kwargs = mock_legacy.call_args.kwargs
+    np.testing.assert_array_equal(kwargs['vertices'], positions[position_index])
+    np.testing.assert_array_equal(
+        kwargs['vertex_normals'], normals[position_index]
+    )
+
   def test_create_mitsuba_mesh_rgba_colors(self):
     """Tests that a Mitsuba mesh can be created with RGBA colors."""
     gnm_np = self.gnms[_MAINTAINED_MAJOR_GNM_VERSIONS[0]]
@@ -450,6 +501,10 @@ class GNMMeshRendererTest(parameterized.TestCase):
         for corners, _, _ in renderer._tile_geometry.values()
         if corners.size > 0
     )
+    base_vertices = self.gnm_np.template_vertex_positions
+    animated_vertices = base_vertices + np.arange(3, dtype=np.float32)[
+        :, np.newaxis, np.newaxis
+    ] * np.array([0.01, 0.0, 0.0], dtype=np.float32)
 
     with (
         mock.patch.object(
@@ -461,10 +516,7 @@ class GNMMeshRendererTest(parameterized.TestCase):
         mock.patch.object(mi, 'render', return_value=dummy_film) as mock_render,
     ):
       output = renderer.render(
-          vertices=np.broadcast_to(
-              self.gnm_np.template_vertex_positions,
-              (3, *self.gnm_np.template_vertex_positions.shape),
-          ),
+          vertices=animated_vertices,
           world_to_camera=np.broadcast_to(self.world_to_camera, (3, 4, 4)),
           camera_to_image=np.broadcast_to(self.camera_to_image, (3, 4, 4)),
           image_size=(64, 64),
@@ -477,6 +529,183 @@ class GNMMeshRendererTest(parameterized.TestCase):
       self.assertEqual(mock_traverse.call_count, 1)
       self.assertEqual(mock_params.update.call_count, 2)
       self.assertEqual(mock_render.call_count, 3)
+
+  def test_update_vertices_skips_unchanged_and_tracks_mutations(self):
+    self.enter_context(mock.patch.dict(gnm_mitsuba._SENSORS, clear=True))
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    mock_loaded = mock.MagicMock()
+    mock_loaded.integrator.return_value = None
+    mock_params = mock.MagicMock()
+    dummy_film = mi.TensorXf(np.ones((32, 32, 4), dtype=np.float32))
+    vertices = self.gnm_np.template_vertex_positions.copy()
+
+    with (
+        mock.patch.object(mi, 'load_dict', return_value=mock_loaded),
+        mock.patch.object(mi, 'traverse', return_value=mock_params),
+        mock.patch.object(mi, 'render', return_value=dummy_film),
+    ):
+      # Static vertices across 3 frames: scene built once, zero extra updates.
+      renderer.render(
+          vertices=np.broadcast_to(vertices, (3, *vertices.shape)),
+          world_to_camera=np.broadcast_to(self.world_to_camera, (3, 4, 4)),
+          camera_to_image=np.broadcast_to(self.camera_to_image, (3, 4, 4)),
+          image_size=(32, 32),
+      )
+      self.assertEqual(mock_params.update.call_count, 0)
+
+      # Direct call with identical vertices is also a no-op.
+      renderer.update_vertices(vertices)
+      self.assertEqual(mock_params.update.call_count, 0)
+
+      # Mutating the caller buffer in-place must still trigger an update.
+      vertices += 0.01
+      renderer.update_vertices(vertices)
+      self.assertEqual(mock_params.update.call_count, 1)
+
+      # Passing explicit normals must also trigger an update.
+      normals = gnm_numpy.compute_vertex_normals(vertices, renderer.triangles)
+      renderer.update_vertices(vertices, vertex_normals=normals)
+      self.assertEqual(mock_params.update.call_count, 2)
+
+    renderer.close()
+
+  def test_update_vertices_legacy_api_uploads_numpy_normals(self):
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    vertices = self.gnm_np.template_vertex_positions.astype(np.float32)
+    renderer.update_vertices(vertices)
+    mock_scene_params = mock.MagicMock()
+    renderer._scene_params = mock_scene_params
+    vertices = vertices + 0.01
+
+    with mock.patch.object(gnm_mitsuba, 'MITSUBA_USE_LEGACY_MESH_API', True):
+      renderer.update_vertices(vertices)
+
+    uploads = dict(
+        call.args for call in mock_scene_params.__setitem__.call_args_list
+    )
+    vertex_ids = renderer._welded_tiles[renderer._active_tiles[0]].vertex_ids
+    normals = gnm_numpy.compute_vertex_normals(vertices, renderer.triangles)
+    np.testing.assert_allclose(
+        uploads['mesh_0.vertex_positions'], np.ravel(vertices[vertex_ids])
+    )
+    np.testing.assert_allclose(
+        uploads['mesh_0.vertex_normals'],
+        np.ravel(normals[vertex_ids]),
+        atol=1e-6,
+    )
+    mock_scene_params.update.assert_called_once()
+    renderer.close()
+
+  @absltest.skipIf(
+      gnm_mitsuba.MITSUBA_USE_LEGACY_MESH_API,
+      'Requires the Mitsuba 3.10 mesh API.',
+  )
+  def test_scene_meshes_share_positions_across_corners(self):
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    renderer.update_vertices(self.gnm_np.template_vertex_positions)
+    assert renderer._scene is not None
+    meshes = renderer._scene.shapes()
+    # Every rendered GNM vertex is uploaded once, and corners sharing a vertex
+    # and UV share a mesh vertex.
+    self.assertEqual(
+        sum(mesh.position_count() for mesh in meshes),
+        np.unique(renderer.triangles).size,
+    )
+    self.assertLess(
+        sum(mesh.vertex_count() for mesh in meshes), renderer.triangles.size
+    )
+    renderer.close()
+
+  def test_generated_normals_match_explicit_gnm_normals(self):
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(64, 64)
+        )
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    render_kwargs = {
+        'vertices': vertices,
+        'world_to_camera': world_to_camera,
+        'camera_to_image': camera_to_image,
+        'image_size': (64, 64),
+    }
+    gnm_normals = gnm_numpy.compute_vertex_normals(vertices, renderer.triangles)
+    flat_normals = np.broadcast_to(
+        np.array([1.0, 0.0, 0.0], dtype=np.float32), vertices.shape
+    )
+    generated = renderer.render(**render_kwargs).image.astype(np.float32)
+    explicit = renderer.render(
+        **render_kwargs, vertex_normals=gnm_normals
+    ).image.astype(np.float32)
+    flat = renderer.render(
+        **render_kwargs, vertex_normals=flat_normals
+    ).image.astype(np.float32)
+    # Dropping explicit normals on a reused renderer regenerates them.
+    regenerated = renderer.render(**render_kwargs).image.astype(np.float32)
+    self.assertLess(np.mean(np.abs(generated - explicit)) / 255.0, 0.005)
+    self.assertGreater(np.mean(np.abs(generated - flat)) / 255.0, 0.01)
+    np.testing.assert_array_equal(regenerated, generated)
+    renderer.close()
+
+  def test_shared_tile_vertices_fall_back_to_numpy_normals(self):
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(32, 32)
+        )
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    # Move every other triangle one UDIM tile to the right, so that vertices
+    # shared by neighboring triangles end up in two tiles.
+    triangle_uvs = renderer.triangle_uvs.copy()
+    triangle_uvs[::2, :, 0] += 1.0
+    common_kwargs = {
+        'world_to_camera': world_to_camera,
+        'camera_to_image': camera_to_image,
+        'image_size': (32, 32),
+        'triangle_uvs': triangle_uvs,
+    }
+    for frame_vertices in (vertices, vertices + 0.01):
+      explicit_normals = gnm_numpy.compute_vertex_normals(
+          frame_vertices, renderer.triangles
+      )
+      auto_image = renderer.render(
+          vertices=frame_vertices, **common_kwargs
+      ).image
+      explicit_image = renderer.render(
+          vertices=frame_vertices,
+          vertex_normals=explicit_normals,
+          **common_kwargs,
+      ).image
+      np.testing.assert_array_equal(auto_image, explicit_image)
+    renderer.close()
+
+  def test_spp_antialiasing_preserves_fractional_alpha_without_dark_halo(self):
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(64, 64)
+        )
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(
+        self.gnm_np,
+        texture=None,
+        multisample_antialiasing=1,
+        vertex_colors=np.ones_like(vertices, dtype=np.float32),
+        include_shading=False,
+        spp=4,
+    )
+    output = renderer.render(
+        vertices=vertices,
+        world_to_camera=world_to_camera,
+        camera_to_image=camera_to_image,
+        image_size=(64, 64),
+    )
+    # Silhouette pixels must have fractional alpha (not binarized to {0, 1}).
+    fractional_mask = (output.alpha > 0.0) & (output.alpha < 1.0)
+    self.assertTrue(np.any(fractional_mask))
+    # Unshaded white mesh over white background must stay white at edges.
+    composited = output.composite(background=1.0, dtype=np.float32)
+    np.testing.assert_allclose(composited, 1.0, atol=1e-2)
+    renderer.close()
 
   def test_real_render_multi_frame(self):
     """Tests real Mitsuba rendering on multiple frames."""
@@ -601,6 +830,14 @@ class GNMMeshRendererTest(parameterized.TestCase):
           vertex_colors=updated_colors,
       )
     mock_scene_params.update.assert_called_once()
+    # The legacy API takes flat NumPy buffers, the modern API Mitsuba tensors.
+    uploaded_colors = mock_scene_params.__setitem__.call_args.args[1]
+    self.assertEqual(isinstance(uploaded_colors, np.ndarray), use_legacy_api)
+    vertex_ids = renderer._welded_tiles[renderer._active_tiles[-1]].vertex_ids
+    np.testing.assert_allclose(
+        np.ravel(np.asarray(uploaded_colors)),
+        np.ravel(updated_colors[vertex_ids]),
+    )
     self.assertIs(renderer._scene, initial_scene)
     renderer.close()
 
@@ -681,6 +918,36 @@ class GNMMeshRendererTest(parameterized.TestCase):
     self.assertEqual(output_batched_texture.image.shape, (1, 32, 32, 3))
     renderer_batched_texture.close()
 
+  def test_per_frame_textures_replace_cached_bitmaps_with_spp(self):
+    # With spp=4, bitmaps are cached at a sqrt(spp)-scaled resolution, which
+    # texture updates must evict.
+    vertices, world_to_camera, camera_to_image = (
+        render_common.resolve_gnm_camera_and_vertices(
+            self.gnm_np, image_size=(32, 32)
+        )
+    )
+    dark_then_bright = np.stack([
+        np.full((8, 8, 3), 0.1, dtype=np.float32),
+        np.full((8, 8, 3), 0.9, dtype=np.float32),
+    ])
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(
+        self.gnm_np,
+        texture={render_common.SKIN_UDIM_TILE: dark_then_bright},
+        include_shading=False,
+        spp=4,
+    )
+
+    output = renderer.render(
+        vertices=vertices,
+        world_to_camera=world_to_camera,
+        camera_to_image=camera_to_image,
+        image_size=(32, 32),
+    )
+
+    dark_frame, bright_frame = output.image.astype(np.float32)
+    self.assertGreater(bright_frame.mean(), 2.0 * dark_frame.mean())
+    renderer.close()
+
   def test_close_clears_resources(self):
     """Tests that close() clears cached scene, sensor, and params."""
     renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
@@ -707,6 +974,8 @@ class GNMMeshRendererTest(parameterized.TestCase):
     self.assertIsNone(renderer._sensor)
     self.assertIsNone(renderer._sensor_params)
     self.assertIsNone(renderer._light_direction)
+    self.assertIsNone(renderer._cached_vertices)
+    self.assertIsNone(renderer._cached_normals)
     self.assertIsNone(renderer._cached_world_to_camera)
     self.assertIsNone(renderer._cached_camera_to_image)
     self.assertIsNone(renderer._cached_image_size)

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import dataclasses
+import math
 import threading
 from typing import Any, ClassVar, Self, TypeAlias
 
@@ -32,6 +33,7 @@ from gnm.shape import gnm_numpy
 from gnm.shape import gnm_typing
 from gnm.shape.visualization import integrators
 from gnm.shape.visualization import render_common
+from gnm.shape.visualization import udim
 import mitsuba as mi
 import numpy as np
 
@@ -137,11 +139,12 @@ def _create_mitsuba_mesh_legacy(
 
 
 def create_mitsuba_mesh(
-    vertices: enpt.FloatArray['V 3'],
+    vertices: enpt.FloatArray['P 3'],
     faces: enpt.IntArray['F 3'],
     *,
+    position_index: enpt.IntArray['V'] | None = None,  # pyrefly: ignore[unknown-name]
     texture_coordinates: enpt.FloatArray['V 2'] | None = None,
-    vertex_normals: enpt.FloatArray['V 3'] | None = None,
+    vertex_normals: enpt.FloatArray['P 3'] | None = None,
     properties: mi.Properties | None = None,
     flip_texture_coordinates: bool = False,
     vertex_colors: (
@@ -151,14 +154,18 @@ def create_mitsuba_mesh(
   """Instantiates a Mitsuba mesh from vertices, faces, UVs, and normals.
 
   Args:
-    vertices: A NumPy array of vertex positions (shape: (V, 3)) of floating
+    vertices: A NumPy array of vertex positions (shape: (P, 3)) of floating
       point type.
-    faces: A NumPy array of triangle indices (shape: (F, 3)) of type int32 or
-      uint32.
+    faces: A NumPy array of mesh vertex indices per triangle (shape: (F, 3)) of
+      type int32 or uint32.
+    position_index: Optional NumPy array (shape: (V,)) mapping each mesh vertex
+      to a row of `vertices`, so that vertices with distinct UVs can share a
+      position. None means one mesh vertex per position (V == P).
     texture_coordinates: Optional NumPy array of UV coordinates (shape: (V, 2))
       of type float32.
-    vertex_normals: Optional NumPy array of vertex normals (shape: (V, 3)) of
-      type float32.
+    vertex_normals: Optional NumPy array of vertex normals (shape: (P, 3)) of
+      type float32, one per position. If None, Mitsuba computes smooth normals
+      (flat face normals with Mitsuba <= 3.9.1).
     properties: Optional properties object to be passed to the mi.Mesh
       constructor. The primary purpose of this is to assign a BSDF.
     flip_texture_coordinates: Whether the texture coordinates should be flipped
@@ -178,6 +185,11 @@ def create_mitsuba_mesh(
 
   with dr.suspend_grad():
     if MITSUBA_USE_LEGACY_MESH_API:
+      if position_index is not None:
+        # The legacy API has no position index, so expand positions per vertex.
+        vertices = vertices[position_index]
+        if vertex_normals is not None:
+          vertex_normals = vertex_normals[position_index]
       return _create_mitsuba_mesh_legacy(
           vertices=vertices,
           faces=faces,
@@ -206,9 +218,17 @@ def create_mitsuba_mesh(
         texture_coordinates = np.array(texture_coordinates)
         texture_coordinates[:, 1] = 1 - texture_coordinates[:, 1]
 
+    index_buffer = (
+        mi.TensorXu32(position_index.astype(np.uint32)).array
+        if position_index is not None
+        else mi.TensorXu32().array
+    )
     normals = mi.TensorXf32()
+    normal_index = mi.TensorXu32().array
     if vertex_normals is not None and not properties.get('face_normals', False):
+      # Normals are given per position, so they share the position index.
       normals = mi.TensorXf32(vertex_normals.astype(np.float32))
+      normal_index = index_buffer
 
     texcoords = (
         mi.TensorXf32(texture_coordinates.astype(np.float32))
@@ -222,6 +242,8 @@ def create_mitsuba_mesh(
         positions=mi.TensorXf32(vertices.astype(np.float32)),
         normals=normals,
         texcoords=texcoords,
+        position_index=index_buffer,
+        normal_index=normal_index,
     )
 
     if vertex_colors is not None:
@@ -277,7 +299,7 @@ def _create_sensor_dict(
           'rfilter': {'type': 'box'},
       },
       'sampler': {
-          'type': 'independent',
+          'type': 'stratified',
           'sample_count': spp,
       },
   }
@@ -393,7 +415,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
   Attributes:
     ambient_light: Ambient light floor in [0, 1]. Defaults to 0.0.
     backface_culling: Whether to cull back-facing triangles. Defaults to True.
-    spp: Raytracing samples per pixel. Defaults to 4.
+    spp: Raytracing samples per pixel, stratified over a sqrt(spp) x sqrt(spp)
+      subpixel grid. Should be a perfect square; Mitsuba rounds other counts up
+      to the next one. Also raises the texture resolution limit by sqrt(spp).
+      Defaults to 4.
   """
 
   _progress_bar_desc: ClassVar[str] = 'Rendering (Mitsuba)'
@@ -439,7 +464,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
       ambient_light: Ambient light floor in [0, 1]. Defaults to 0.0.
       backface_culling: Whether to cull back-facing triangles. Defaults to True.
       verbose: Default flag controlling whether to display a progress bar.
-      spp: Raytracing samples per pixel. Defaults to 4.
+      spp: Raytracing samples per pixel, stratified over a sqrt(spp) x sqrt(spp)
+        subpixel grid. Should be a perfect square; Mitsuba rounds other counts
+        up to the next one. Also raises the texture resolution limit by
+        sqrt(spp). Defaults to 4.
 
     Returns:
       A new `GNMMeshRenderer` instance configured for `gnm_np`.
@@ -494,6 +522,18 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
       repr=False,
       compare=False,
   )
+  _cached_vertices: enpt.FloatArray['M V 3'] | None = dataclasses.field(
+      default=None, init=False, repr=False, compare=False
+  )
+  _cached_normals: enpt.FloatArray['M V 3'] | None = dataclasses.field(
+      default=None, init=False, repr=False, compare=False
+  )
+  _welded_tiles: dict[int, _WeldedTile] = dataclasses.field(
+      default_factory=dict, init=False, repr=False, compare=False
+  )
+  _tiles_share_vertices: bool = dataclasses.field(
+      default=False, init=False, repr=False, compare=False
+  )
 
   def update_vertices(
       self,
@@ -502,47 +542,77 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
       *,
       max_texture_dim: int = 1024,
   ) -> None:
-    """Updates the Mitsuba scene mesh vertices and normals in-place."""
-    vertices, vertex_normals = self._prepare_vertices_and_normals(
-        vertices, vertex_normals
-    )
+    """Updates the Mitsuba scene mesh vertices and normals in-place.
+
+    Args:
+      vertices: Vertex positions of shape ([M], V, 3).
+      vertex_normals: Optional vertex normals of shape ([M], V, 3). If None,
+        Mitsuba computes smooth normals from the updated positions (NumPy
+        area-weighted normals with Mitsuba < 3.10 or when UDIM tiles share
+        vertices).
+      max_texture_dim: Maximum texture dimension when the scene is created.
+    """
+    vertices = np.asarray(vertices, dtype=np.float32)
+    if vertices.ndim == 2:
+      vertices = vertices[np.newaxis]
+    if vertex_normals is not None:
+      vertex_normals = np.asarray(vertex_normals, dtype=np.float32)
+      if vertex_normals.ndim == 2:
+        vertex_normals = vertex_normals[np.newaxis]
 
     num_meshes = int(vertices.shape[0])
 
-    with dr.suspend_grad():
-      if (
-          self._scene is None
-          or self._scene_params is None
-          or self._num_meshes != num_meshes
-      ):
+    if (
+        self._scene is None
+        or self._scene_params is None
+        or self._num_meshes != num_meshes
+    ):
+      with dr.suspend_grad():
         self._initialize_scene(
             vertices, vertex_normals, max_texture_dim=max_texture_dim
         )
-        return
-
-      if MITSUBA_USE_LEGACY_MESH_API:
-        for mesh_key, mesh_index, tile in zip(
-            self._mesh_keys, self._mesh_indices, self._active_tiles, strict=True
-        ):
-          corners = self._tile_geometry[tile][0]
-          self._scene_params[f'{mesh_key}.vertex_positions'] = np.ravel(
-              vertices[mesh_index][corners]
-          )
-          self._scene_params[f'{mesh_key}.vertex_normals'] = np.ravel(
-              vertex_normals[mesh_index][corners]
-          )
+    elif _optional_array_equal(
+        self._cached_vertices, vertices
+    ) and _optional_array_equal(self._cached_normals, vertex_normals):
+      return
+    else:
+      if vertex_normals is None and (
+          MITSUBA_USE_LEGACY_MESH_API or self._tiles_share_vertices
+      ):
+        upload_normals = gnm_numpy.compute_vertex_normals(
+            vertices, self.triangles
+        )
       else:
+        upload_normals = vertex_normals
+      with dr.suspend_grad():
         for mesh_key, mesh_index, tile in zip(
             self._mesh_keys, self._mesh_indices, self._active_tiles, strict=True
         ):
-          corners = self._tile_geometry[tile][0]
+          welded = self._welded_tiles[tile]
+          if MITSUBA_USE_LEGACY_MESH_API:
+            self._scene_params[f'{mesh_key}.vertex_positions'] = np.ravel(
+                vertices[mesh_index][welded.vertex_ids]
+            )
+            self._scene_params[f'{mesh_key}.vertex_normals'] = np.ravel(
+                upload_normals[mesh_index][  # pyrefly: ignore[unsupported-operation]
+                    welded.vertex_ids
+                ]
+            )
+            continue
           self._scene_params[f'{mesh_key}.positions'] = mi.TensorXf32(
-              vertices[mesh_index][corners]
+              vertices[mesh_index][welded.position_ids]
           )
-          self._scene_params[f'{mesh_key}.normals'] = mi.TensorXf32(
-              vertex_normals[mesh_index][corners]
-          )
-      self._scene_params.update()
+          # Without explicit normals, Mitsuba regenerates them on update.
+          if upload_normals is not None:
+            self._scene_params[f'{mesh_key}.normals'] = mi.TensorXf32(
+                upload_normals[mesh_index][welded.position_ids]
+            )
+        self._scene_params.update()
+
+    self._cached_vertices = vertices.copy()
+    self._cached_normals = (
+        None if vertex_normals is None else vertex_normals.copy()
+    )
 
   def render(
       self,
@@ -665,6 +735,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     self._sensor_params = None
     self._sensor_key = None
     self._light_direction = None
+    self._cached_vertices = None
+    self._cached_normals = None
+    self._welded_tiles.clear()
+    self._tiles_share_vertices = False
     self._mesh_keys = ()
     self._mesh_indices = ()
     self._active_tiles = ()
@@ -685,8 +759,11 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
         max_texture_dim=max_texture_dim,
     )
     if frame_textures is not None:
-      for tile in frame_textures:
-        self._cached_bitmaps.pop((tile, max_texture_dim), None)
+      self._cached_bitmaps = {
+          key: bitmap
+          for key, bitmap in self._cached_bitmaps.items()
+          if key[0] not in frame_textures
+      }
     if self._scene_params is not None and (
         vertex_colors is not None or frame_textures is not None
     ):
@@ -704,9 +781,9 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
             self._mesh_keys, self._mesh_indices, self._active_tiles, strict=True
         ):
           if colors_per_mesh is not None:
-            corners = self._tile_geometry[tile][0]
+            vertex_ids = self._welded_tiles[tile].vertex_ids
             tile_colors = np.asarray(
-                colors_per_mesh[mesh_index][corners], dtype=np.float32
+                colors_per_mesh[mesh_index][vertex_ids], dtype=np.float32
             )
             if MITSUBA_USE_LEGACY_MESH_API:
               self._scene_params[f'{mesh_key}.vertex_colors'] = np.ravel(
@@ -725,12 +802,15 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
 
   def _on_triangles_updated(self) -> None:
     """Invalidates the Mitsuba scene after `self.triangles` changes."""
-    if self._scene is not None:
-      self._scene = None
-      self._scene_params = None
-      self._mesh_keys = ()
-      self._mesh_indices = ()
-      self._active_tiles = ()
+    self._scene = None
+    self._scene_params = None
+    self._cached_vertices = None
+    self._cached_normals = None
+    self._welded_tiles.clear()
+    self._tiles_share_vertices = False
+    self._mesh_keys = ()
+    self._mesh_indices = ()
+    self._active_tiles = ()
 
   def _render_single_frame(
       self,
@@ -757,38 +837,35 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     with dr.suspend_grad():
       image_film = mi.render(self._scene, sensor=self._sensor, spp=self.spp)
 
-      foreground_rgb = dr.clip(image_film[..., :3], 0.0, 1.0)
-      raw_alpha = image_film[..., 3:4]
-      subpixel_alpha = dr.select(
-          raw_alpha > 0.0, dr.ones_like(raw_alpha), dr.zeros_like(raw_alpha)
-      )
-      premultiplied_rgb = foreground_rgb * subpixel_alpha
+      # Mitsuba's box-filtered RGBA film averages radiance (0 on misses) and
+      # validity flags across `spp` samples, yielding premultiplied RGB and
+      # fractional coverage alpha directly.
+      premultiplied_rgb = image_film[..., :3]
+      # Clip filter round-off so that alpha stays within [0, 1].
+      pixel_alpha = dr.clip(image_film[..., 3:4], 0.0, 1.0)
 
       if self.multisample_antialiasing > 1:
         premultiplied_rgb = dr.resample(
             premultiplied_rgb, shape=(height, width, 3), filter='box'
         )
-        msaa_alpha = dr.resample(
-            subpixel_alpha, shape=(height, width, 1), filter='box'
+        pixel_alpha = dr.resample(
+            pixel_alpha, shape=(height, width, 1), filter='box'
         )
-      else:
-        msaa_alpha = subpixel_alpha
 
-      safe_alpha = dr.maximum(msaa_alpha, 1e-6)
-      clipped_rgb = dr.clip(premultiplied_rgb / safe_alpha, 0.0, 1.0)
-      unpremultiplied_rgb = dr.select(
-          msaa_alpha > 0.0,
-          clipped_rgb,
-          dr.zeros_like(clipped_rgb),
-      )
+      # Premultiplied RGB is zero where alpha is zero, so dividing by 1 there
+      # keeps uncovered pixels black.
+      safe_alpha = dr.select(pixel_alpha > 0.0, pixel_alpha, 1.0)
+      unpremultiplied_rgb = dr.clip(premultiplied_rgb / safe_alpha, 0.0, 1.0)
+      dr.eval(unpremultiplied_rgb, pixel_alpha)
       frame_rgb = np.asarray(unpremultiplied_rgb, dtype=np.float32)
-      frame_alpha = np.asarray(msaa_alpha, dtype=np.float32)
+      frame_alpha = np.asarray(pixel_alpha, dtype=np.float32)
       del image_film
     return frame_rgb, frame_alpha
 
   def _get_tile_bitmap(self, tile: int, max_texture_dim: int) -> mi.Bitmap:
-    """Returns a cached `mi.Bitmap` for `tile` at `max_texture_dim`."""
-    cache_key = (tile, max_texture_dim)
+    """Returns a cached `mi.Bitmap` for `tile` scaled for `max_texture_dim`."""
+    effective_max_texture_dim = max_texture_dim * math.isqrt(self.spp)
+    cache_key = (tile, effective_max_texture_dim)
     cached_bitmap = self._cached_bitmaps.get(cache_key)
     if cached_bitmap is not None:
       return cached_bitmap
@@ -796,7 +873,7 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     texture_frame = self._active_textures[tile]
     bitmap = _prepare_texture_bitmap(
         texture_frame=texture_frame,
-        max_texture_dim=max_texture_dim,
+        max_texture_dim=effective_max_texture_dim,
     )
     self._cached_bitmaps[cache_key] = bitmap
     return bitmap
@@ -804,7 +881,7 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
   def _initialize_scene(
       self,
       vertices: enpt.FloatArray['M V 3'],
-      vertex_normals: enpt.FloatArray['M V 3'],
+      vertex_normals: enpt.FloatArray['M V 3'] | None,
       *,
       max_texture_dim: int,
   ) -> None:
@@ -824,10 +901,21 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     else:
       colors_per_mesh = active_colors
 
+    self._welded_tiles = {
+        tile: _weld_tile_geometry(geometry)
+        for tile, geometry in self._tile_geometry.items()
+        if geometry[0].size  # Skip tiles without corners.
+    }
+    self._tiles_share_vertices = _tiles_share_vertices(self._welded_tiles)
+    if vertex_normals is None and (
+        MITSUBA_USE_LEGACY_MESH_API or self._tiles_share_vertices
+    ):
+      vertex_normals = gnm_numpy.compute_vertex_normals(
+          vertices, self.triangles
+      )
+
     tile_bsdfs: dict[int, mi.Properties] = {}
-    for tile, (corners, _, _) in self._tile_geometry.items():
-      if corners.size == 0:
-        continue
+    for tile in self._welded_tiles:
       properties = mi.Properties()
       properties['bsdf'] = mi.load_dict({
           'type': 'diffuse',
@@ -850,16 +938,21 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
       mesh_colors = (
           colors_per_mesh[mesh_index] if colors_per_mesh is not None else None
       )
-      for tile, (corners, faces, tile_uvs) in self._tile_geometry.items():
-        if corners.size == 0:
-          continue
+      for tile, welded in self._welded_tiles.items():
         mesh_part = create_mitsuba_mesh(
-            vertices=vertices[mesh_index][corners],
-            faces=faces,
-            texture_coordinates=tile_uvs,
-            vertex_normals=vertex_normals[mesh_index][corners],
+            vertices=vertices[mesh_index][welded.position_ids],
+            faces=welded.faces,
+            position_index=welded.position_index,
+            texture_coordinates=welded.uvs,
+            vertex_normals=(
+                vertex_normals[mesh_index][welded.position_ids]
+                if vertex_normals is not None
+                else None
+            ),
             vertex_colors=(
-                mesh_colors[corners] if mesh_colors is not None else None
+                mesh_colors[welded.vertex_ids]
+                if mesh_colors is not None
+                else None
             ),
             properties=tile_bsdfs[tile],
             flip_texture_coordinates=True,
@@ -1072,3 +1165,59 @@ def _compute_sensor_parameters(
   to_world_mitsuba = np.asarray(c2w_cv @ coord_transform, dtype=np.float32)
 
   return fov_x, offset_x, offset_y, to_world_mitsuba
+
+
+@dataclasses.dataclass(frozen=True)
+class _WeldedTile:
+  """Indexed mesh of one UDIM tile whose corners share positions.
+
+  Attributes:
+    position_ids: GNM vertex index of each mesh position, (P,).
+    position_index: Index into `position_ids` of each mesh vertex, (V,).
+    vertex_ids: GNM vertex index of each mesh vertex, (V,).
+    faces: Mesh vertex indices of each triangle, (F, 3).
+    uvs: Tile-local texture coordinates of each mesh vertex, (V, 2).
+  """
+
+  position_ids: enpt.IntArray['P']  # pyrefly: ignore[unknown-name]
+  position_index: enpt.IntArray['V']  # pyrefly: ignore[unknown-name]
+  vertex_ids: enpt.IntArray['V']  # pyrefly: ignore[unknown-name]
+  faces: enpt.IntArray['F 3']
+  uvs: enpt.FloatArray['V 2']
+
+
+def _weld_tile_geometry(tile_geometry: udim.TileGeometry) -> _WeldedTile:
+  """Merges the unwelded corners of a tile that share a vertex and UV."""
+  corners, faces, uvs = tile_geometry
+  position_ids, corner_positions = np.unique(corners, return_inverse=True)
+  # Compare UVs bitwise so that only exactly matching corners merge.
+  keys = np.column_stack([corner_positions, uvs.view(np.int32)])
+  _, first_corners, corner_vertices = np.unique(
+      keys, axis=0, return_index=True, return_inverse=True
+  )
+  return _WeldedTile(
+      position_ids=position_ids.astype(np.int32),
+      position_index=corner_positions[first_corners].astype(np.int32),
+      vertex_ids=corners[first_corners],
+      faces=np.reshape(corner_vertices, -1)[faces].astype(np.int32),
+      uvs=uvs[first_corners],
+  )
+
+
+def _optional_array_equal(
+    first: np.ndarray | None, second: np.ndarray | None
+) -> bool:
+  """Returns whether both arrays are None or have equal shapes and values."""
+  if first is None or second is None:
+    return first is second
+  return np.array_equal(first, second)
+
+
+def _tiles_share_vertices(welded_tiles: dict[int, _WeldedTile]) -> bool:
+  """Returns whether any GNM vertex belongs to more than one tile."""
+  if not welded_tiles:
+    return False
+  position_ids = np.concatenate(
+      [welded.position_ids for welded in welded_tiles.values()]
+  )
+  return np.unique(position_ids).size < position_ids.size

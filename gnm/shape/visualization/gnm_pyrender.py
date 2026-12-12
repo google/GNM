@@ -178,6 +178,9 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
   _cached_normals: enpt.FloatArray['... V 3'] | None = dataclasses.field(
       default=None, init=False, repr=False, compare=False
   )
+  _cached_normals_computed: bool = dataclasses.field(
+      default=False, init=False, repr=False, compare=False
+  )
 
   def update_vertices(
       self,
@@ -188,21 +191,36 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
   ) -> None:
     """Updates scene mesh vertices and normals in-place."""
     del max_texture_dim
-    vertices, vertex_normals = self._prepare_vertices_and_normals(
-        vertices, vertex_normals
-    )
+    vertices = np.asarray(vertices, dtype=np.float32)
+    if vertices.ndim == 2:
+      vertices = vertices[np.newaxis, :, :]
+    if vertex_normals is not None:
+      vertex_normals = np.asarray(vertex_normals, dtype=np.float32)
+      if vertex_normals.ndim == 2:
+        vertex_normals = vertex_normals[np.newaxis, :, :]
+
+    if vertex_normals is None:
+      normals_match = self._cached_normals_computed
+    else:
+      normals_match = self._cached_normals is not None and np.array_equal(
+          self._cached_normals, vertex_normals
+      )
     if (
         self._scene is not None
         and self._mesh_nodes
         and self._cached_vertices is not None
-        and self._cached_normals is not None
         and np.array_equal(self._cached_vertices, vertices)
-        and np.array_equal(self._cached_normals, vertex_normals)
+        and normals_match
     ):
       return
 
-    self._cached_vertices = vertices
-    self._cached_normals = vertex_normals
+    computed = vertex_normals is None
+    vertices, vertex_normals = self._prepare_vertices_and_normals(
+        vertices, vertex_normals
+    )
+    self._cached_vertices = vertices.copy()
+    self._cached_normals = vertex_normals.copy()
+    self._cached_normals_computed = computed
 
     self._ensure_scene_initialized()
     self._rebuild_mesh_nodes(vertices, vertex_normals)
@@ -278,6 +296,7 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     self._camera_node = None
     self._cached_vertices = None
     self._cached_normals = None
+    self._cached_normals_computed = False
     self._textures.clear()
 
   def __enter__(self) -> Self:
@@ -317,6 +336,7 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
     if vertex_colors is not None or frame_textures is not None:
       self._cached_vertices = None
       self._cached_normals = None
+      self._cached_normals_computed = False
 
   def _on_triangles_updated(self) -> None:
     """Rebuilds the PyRender mesh nodes after `self.triangles` changes."""
@@ -325,6 +345,10 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
         and self._cached_vertices is not None
         and self._cached_normals is not None
     ):
+      if self._cached_normals_computed:
+        _, self._cached_normals = self._prepare_vertices_and_normals(
+            self._cached_vertices, None
+        )
       self._rebuild_mesh_nodes(self._cached_vertices, self._cached_normals)
 
   def _render_single_frame(

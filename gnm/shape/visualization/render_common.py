@@ -718,7 +718,7 @@ class BaseGNMMeshRenderer(abc.ABC):
       vertex_colors: Optional per-vertex RGB colors override of shape (..., [M],
         V, 3).
       vertex_normals: Optional precomputed vertex normals of shape (..., [M], V,
-        3). If None, computed via `gnm_numpy.compute_vertex_normals`.
+        3). If None, the backend computes smooth vertex normals.
       multiple_gnms: If True, `vertices` has shape (..., M, V, 3) with M meshes
         per frame.
       verbose: Whether to display a progress bar for this call, overriding the
@@ -809,12 +809,6 @@ class BaseGNMMeshRenderer(abc.ABC):
 
     num_frames = int(np.prod(batch_dims)) if batch_dims else 1
 
-    # Compute per-vertex normals when not explicitly provided.
-    if vertex_normals is None:
-      vertex_normals = gnm_numpy.compute_vertex_normals(
-          vertices, self.triangles
-      )
-
     def batchify[ScalarT: np.generic](
         arr: npt.NDArray[ScalarT], non_batch_dims: int
     ) -> npt.NDArray[ScalarT]:
@@ -823,15 +817,17 @@ class BaseGNMMeshRenderer(abc.ABC):
       return arr.reshape(num_frames, *arr.shape[-non_batch_dims:])
 
     vertices = batchify(vertices, 3)
-    vertex_normals = batchify(vertex_normals, 3)
     vertex_colors = batchify(vertex_colors, 3)
     world_to_camera = batchify(world_to_camera, 2)
     camera_to_image = batchify(camera_to_image, 2)
+    if vertex_normals is not None:
+      vertex_normals = batchify(vertex_normals, 3)
 
     if num_meshes == 1:
       vertices = vertices[:, 0]
-      vertex_normals = vertex_normals[:, 0]
       vertex_colors = vertex_colors[:, 0]
+      if vertex_normals is not None:
+        vertex_normals = vertex_normals[:, 0]
 
     # Only broadcast texture maps across frames when at least one part texture
     # varies across the batch.
@@ -851,7 +847,11 @@ class BaseGNMMeshRenderer(abc.ABC):
     frame_inputs = tqdm.tqdm(
         zip(
             vertices,
-            vertex_normals,
+            (
+                vertex_normals
+                if vertex_normals is not None
+                else [None] * num_frames
+            ),
             vertex_colors,
             world_to_camera,
             camera_to_image,
