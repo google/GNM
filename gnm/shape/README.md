@@ -35,7 +35,7 @@ with tools for visualization and semantic sampling of parameters.
 gnm/shape/
 ├── data/                   # GNM model assets and versions
 │   ├── landmarks/          # Sparse landmark definitions (.txt)
-│   ├── semantic_sampler/   # Pre-trained .h5 semantic sampling models
+│   ├── semantic_sampler/   # Pre-trained .npz semantic sampling models
 │   ├── textures/           # Model textures (.png)
 │   └── versions/           # Model specifications and catalog definitions
 ├── demos/                  # Interactive demo notebooks (.ipynb)
@@ -223,7 +223,7 @@ model, keep the returned instance (or create backend conversions from it with
 `from_gnm`).
 
 The Semantic Sampler models
-(`expression_decoder_model.h5`, `identity_decoder_model.h5`) are located
+(`expression_decoder_model.npz`, `identity_decoder_model.npz`) are located
 in `gnm/shape/data/semantic_sampler`.
 
 ## UV Mapping

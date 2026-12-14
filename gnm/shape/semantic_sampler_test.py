@@ -16,12 +16,35 @@
 
 # pylint: disable=protected-access
 
+import io
+from typing import Any
+
 from absl.testing import absltest
+from absl.testing import parameterized
+from etils import epath
 from gnm.shape import semantic_sampler
 import numpy as np
 
 
-class SamplerTest(absltest.TestCase):
+def _serialize_npz(**arrays: Any) -> bytes:
+  """Serializes arrays to in-memory `.npz` bytes."""
+  buffer = io.BytesIO()
+  np.savez(buffer, **arrays)
+  return buffer.getvalue()
+
+
+def _mock_virtual_file(virtual_path: epath.Path, content: bytes):
+  """Returns an `epath.testing.mock_epath` context serving `content`."""
+
+  def _fake_open(original_open, path, mode='r', *args, **kwargs):
+    if str(path) == str(virtual_path):
+      return io.BytesIO(content)
+    return original_open(path, mode, *args, **kwargs)
+
+  return epath.testing.mock_epath(open=_fake_open)
+
+
+class SamplerTest(parameterized.TestCase):
 
   @classmethod
   def setUpClass(cls):
@@ -173,6 +196,115 @@ class SamplerTest(absltest.TestCase):
             self.identity_sampler.randomize_identities(3, rng=None),
         )
     )
+
+  def test_to_categorical_encodes_valid_indices(self):
+    """Tests that _to_categorical encodes valid indices as float32 one-hot."""
+    result = semantic_sampler._to_categorical([0, 2, 1], num_classes=3)
+    np.testing.assert_array_equal(
+        result, np.eye(3, dtype=np.float32)[[0, 2, 1]]
+    )
+
+  @parameterized.named_parameters(
+      ('zero_classes', [0], 0),
+      ('index_equals_num_classes', [3], 3),
+      ('negative_index', [-1], 3),
+  )
+  def test_to_categorical_rejects_invalid_inputs(self, indices, num_classes):
+    """Tests that _to_categorical raises ValueError on invalid inputs."""
+    with self.assertRaises(ValueError):
+      semantic_sampler._to_categorical(indices, num_classes=num_classes)
+
+  def test_mlp_decoder_decodes_byte_activations(self):
+    """Tests that _MlpDecoder loads via epath and decodes byte activations."""
+    model_bytes = _serialize_npz(
+        latent_dim=2,
+        condition_dim=1,
+        activations=np.array([b'relu', b'linear']),
+        kernel_0=np.ones((3, 2), dtype=np.float32),
+        bias_0=np.array([-10.0, 1.0], dtype=np.float32),
+        kernel_1=np.eye(2, dtype=np.float32),
+        bias_1=np.zeros(2, dtype=np.float32),
+    )
+    virtual_path = epath.Path('/virtual/valid_bytes.npz')
+    with _mock_virtual_file(virtual_path, model_bytes):
+      decoder = semantic_sampler._MlpDecoder(virtual_path)
+    output = decoder.predict(
+        [np.ones((1, 2), dtype=np.float32), np.ones((1, 1), dtype=np.float32)]
+    )
+    np.testing.assert_allclose(output, [[0.0, 4.0]])
+
+  def test_mlp_decoder_casts_float64_weights_to_float32(self):
+    """Tests that _MlpDecoder casts float64 weights to float32."""
+    model_bytes = _serialize_npz(
+        latent_dim=2,
+        condition_dim=1,
+        activations=np.array(['linear']),
+        kernel_0=np.ones((3, 2), dtype=np.float64),
+        bias_0=np.zeros(2, dtype=np.float64),
+    )
+    virtual_path = epath.Path('/virtual/float64.npz')
+    with _mock_virtual_file(virtual_path, model_bytes):
+      float64_output = semantic_sampler._MlpDecoder(virtual_path).predict(
+          [np.ones((1, 2), dtype=np.float32), np.ones((1, 1), dtype=np.float32)]
+      )
+    self.assertEqual(float64_output.dtype, np.float32)
+
+  def test_mlp_decoder_rejects_non_npz_archive(self):
+    """Tests that _MlpDecoder rejects non-zip files such as legacy .h5 files."""
+    virtual_path = epath.Path('/virtual/legacy.h5')
+    with _mock_virtual_file(virtual_path, b'\x89HDF\r\n\x1a\n'):
+      with self.assertRaisesRegex(
+          ValueError, 'Expected an .npz decoder archive'
+      ):
+        semantic_sampler._MlpDecoder(virtual_path)
+
+  @parameterized.named_parameters(
+      (
+          'unsupported_activation',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array(['tanh']),
+              kernel_0=np.ones((3, 2), dtype=np.float32),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+      (
+          'mismatched_input_dim',
+          dict(
+              latent_dim=10,
+              condition_dim=1,
+              activations=np.array(['linear']),
+              kernel_0=np.ones((3, 2), dtype=np.float32),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+      (
+          'empty_layers',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array([], dtype=str),
+          ),
+      ),
+      (
+          'complex_weights',
+          dict(
+              latent_dim=2,
+              condition_dim=1,
+              activations=np.array(['relu']),
+              kernel_0=np.ones((3, 2), dtype=np.complex64),
+              bias_0=np.zeros(2, dtype=np.float32),
+          ),
+      ),
+  )
+  def test_mlp_decoder_rejects_invalid_schema(self, model_arrays):
+    """Tests that _MlpDecoder raises ValueError on invalid archive schemas."""
+    model_bytes = _serialize_npz(**model_arrays)
+    virtual_path = epath.Path('/virtual/invalid.npz')
+    with _mock_virtual_file(virtual_path, model_bytes):
+      with self.assertRaises(ValueError):
+        semantic_sampler._MlpDecoder(virtual_path)
 
 
 if __name__ == '__main__':

@@ -78,7 +78,7 @@ exclude = [
     "data/**/*.png",
     "data/**/*.jpg",
     "data/**/*.md",
-    "data/**/*.h5",
+    "data/semantic_sampler/*.npz",
     "data/**/*.txt",
     "assets/**/*",
 ]
