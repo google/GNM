@@ -39,6 +39,7 @@ Usage:
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 from absl import logging
 from etils import enp
@@ -58,7 +59,7 @@ GNMRemoteSource = gnm_specs.GNMRemoteSource
 
 
 @dataclasses.dataclass(frozen=False, kw_only=True, init=False)
-class GNM(gnm_xnp.GNM):
+class GNM(gnm_xnp.GNM[Any]):
   """JAX batched implementation of the GNM parametric model.
 
   GNM is a mesh-generating function. Given identity, expression, joint
