@@ -17,6 +17,7 @@
 import dataclasses
 
 from gnm.shape.fitting_utils import regularized_least_squares
+import jaxtyping as jt
 import numpy as np
 
 _EPSILON = 1e-16
@@ -33,15 +34,15 @@ class PCAProjectionResult:
     reconstruction: The reconstructed vertices.
   """
 
-  coefficients: np.ndarray
-  reconstruction: np.ndarray | None = None
+  coefficients: jt.Float[np.ndarray, '... C']
+  reconstruction: jt.Float[np.ndarray, '... V 3'] | None = None
 
 
 def project_on_linear_vertex_basis(
-    vertices: np.ndarray,
-    mean_vertex_positions: np.ndarray,
-    vertex_basis: np.ndarray,
-    indices: np.ndarray | None = None,
+    vertices: jt.Float[np.ndarray, '... V 3'],
+    mean_vertex_positions: jt.Float[np.ndarray, 'V 3'],
+    vertex_basis: jt.Float[np.ndarray, 'I V 3'],
+    indices: jt.Int[np.ndarray, 'M'] | None = None,
     regularization: float = 0.0,
     num_components: int | None = None,
     compute_reconstruction: bool = True,
@@ -138,9 +139,9 @@ class PCABasisProjection:
 
   def __init__(
       self,
-      mean_vertex_positions: np.ndarray,
-      vertex_basis: np.ndarray,
-      vertex_indices: np.ndarray | None = None,
+      mean_vertex_positions: jt.Float[np.ndarray, 'V 3'],
+      vertex_basis: jt.Float[np.ndarray, 'I V 3'],
+      vertex_indices: jt.Int[np.ndarray, 'M'] | None = None,
       regularization: float = 0.0,
       num_components: int | None = None,
       compute_reconstruction: bool = True,
@@ -204,7 +205,7 @@ class PCABasisProjection:
 
   def __call__(
       self,
-      vertices: np.ndarray,
+      vertices: jt.Float[np.ndarray, '... V 3'],
   ) -> PCAProjectionResult:
     """Finds the coefficients of the vertex basis that best fit the vertices.
 

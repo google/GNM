@@ -14,22 +14,22 @@
 
 """A wrapper of `np.linalg.lstsq` that supports regularization."""
 
+import jaxtyping as jt
 import numpy as np
-import numpy.typing as npt
 
 _EPSILON = 1e-16
 
 
 def regularized_least_squares(
-    left_hand_side_data_term: npt.NDArray[np.floating],
-    right_hand_side_data_term: npt.NDArray[np.floating],
+    left_hand_side_data_term: jt.Float[np.ndarray, 'N M'],
+    right_hand_side_data_term: jt.Float[np.ndarray, 'N *K'],
     regularization: float = 0.0,
     rcond: float | None = None,
 ) -> tuple[
-    npt.NDArray[np.floating],
-    npt.NDArray[np.floating],
+    jt.Float[np.ndarray, 'M *K'],
+    jt.Float[np.ndarray, '*K'],
     int,
-    npt.NDArray[np.floating],
+    jt.Float[np.ndarray, 'S'],
 ]:
   """Solves a regularized least-squares problem.
 
@@ -86,7 +86,7 @@ class RegularizedLeastSquares:
 
   def __init__(
       self,
-      left_hand_side_data_term: npt.NDArray[np.floating],
+      left_hand_side_data_term: jt.Float[np.ndarray, 'N M'],
       regularization: float = 0.0,
   ):
     """Pre-computes the left-hand side of the regularized least-squares problem.
@@ -113,8 +113,8 @@ class RegularizedLeastSquares:
     )
 
   def solve(
-      self, right_hand_side_data_term: npt.NDArray[np.floating]
-  ) -> npt.NDArray[np.floating]:
+      self, right_hand_side_data_term: jt.Float[np.ndarray, 'N *K']
+  ) -> jt.Float[np.ndarray, 'M *K']:
     """Solves the least-squares problem for a given target.
 
     Args:
