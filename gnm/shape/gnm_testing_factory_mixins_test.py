@@ -46,11 +46,8 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
 
   def test_from_placeholder_populates_default_model_data(self):
     gnm = _PlaceholderGNM.from_placeholder()
-    expected_major_version = gnm_specs.GNMMajorVersion(
-        gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
-    )
     expected_version = gnm_data_loader.major_to_newest_full_version(
-        expected_major_version
+        gnm_specs.GNMMajorVersion.V3
     )
     self.assertIsInstance(gnm, _PlaceholderGNM)
     self.assertEqual(
@@ -60,9 +57,25 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
     self.assertEqual(gnm.model_data['version'], expected_version)
     self.assertEqual(gnm.model_data['variant'], gnm_specs.GNMVariant.HEAD)
 
+  def test_from_placeholder_uses_explicit_major_version(self):
+    for major_version_str in gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS:
+      major_version = gnm_specs.GNMMajorVersion(
+          major_version_str.removeprefix('v')
+      )
+      with self.subTest(major_version=major_version):
+        gnm = _PlaceholderGNM.from_placeholder(major_version=major_version)
+        expected_version = gnm_data_loader.major_to_newest_full_version(
+            major_version
+        )
+        self.assertEqual(gnm.model_data['version'], expected_version)
+
   def test_from_placeholder_overrides_default_fields_with_kwargs(self):
     custom_vertices = np.ones((2, 3), dtype=np.float32)
+    major_version = gnm_specs.GNMMajorVersion(
+        gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
+    )
     gnm = _PlaceholderGNM.from_placeholder(
+        major_version=major_version,
         identity_names=['custom_id'],
         template_vertex_positions=custom_vertices,
     )

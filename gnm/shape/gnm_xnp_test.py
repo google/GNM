@@ -24,7 +24,12 @@ from gnm.shape import gnm_data_schema
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_testing_factory_mixins
 from gnm.shape import gnm_xnp
+from gnm.shape.data.versions import gnm_test_catalog
 import numpy as np
+
+_TEST_MAJOR_VERSION = gnm_numpy.GNMMajorVersion(
+    gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
+)
 
 
 class PlaceholderGNM(
@@ -55,7 +60,7 @@ class GNMXnpTest(absltest.TestCase):
       PlaceholderGNM()
 
   def test_to_numpy_data_dict_does_not_share_memory_with_instance(self):
-    gnm = PlaceholderGNM.from_placeholder()
+    gnm = PlaceholderGNM.from_placeholder(major_version=_TEST_MAJOR_VERSION)
     data_dict = gnm.to_numpy_data_dict()
 
     data_dict['template_vertex_positions'][0, 0] = 1.0
@@ -73,7 +78,7 @@ class GNMXnpTest(absltest.TestCase):
     self.assertEqual(gnm.vertex_group_names, ['group1'])
 
   def test_from_gnm_does_not_share_memory_with_source_instance(self):
-    source = PlaceholderGNM.from_placeholder()
+    source = PlaceholderGNM.from_placeholder(major_version=_TEST_MAJOR_VERSION)
     gnm = PlaceholderGNM.from_gnm(source)
 
     gnm.template_vertex_positions[0, 0] = 1.0
@@ -96,7 +101,10 @@ class GNMXnpTest(absltest.TestCase):
     with self.assertRaisesRegex(
         ValueError, 'Validation failed for GNM model data'
     ):
-      PlaceholderGNM.from_placeholder(extra_field='invalid')
+      PlaceholderGNM.from_placeholder(
+          major_version=_TEST_MAJOR_VERSION,
+          extra_field='invalid',
+      )
 
 
 if __name__ == '__main__':

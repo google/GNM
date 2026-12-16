@@ -76,6 +76,7 @@ class GNMBaseTest(absltest.TestCase):
   def setUp(self):
     super().setUp()
     self.gnm = PlaceholderGNM.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION,
         variant=_TEST_VARIANT,
     )
 

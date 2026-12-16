@@ -22,7 +22,6 @@ from typing import Any, Self
 
 from gnm.shape import gnm_data_loader
 from gnm.shape.data.versions import gnm_specs
-from gnm.shape.data.versions import gnm_test_catalog
 import numpy as np
 
 
@@ -45,23 +44,20 @@ class GNMTestingFactoryMethodsMixin:
   @classmethod
   def from_placeholder(
       cls,
+      major_version: gnm_specs.GNMMajorVersion = gnm_specs.GNMMajorVersion.V3,
       **kwargs: Any,
   ) -> Self:
     """Creates a GNM instance populated with minimal placeholder model data.
 
     Args:
+      major_version: GNM major version for the placeholder model.
       **kwargs: Optional field overrides for the model data dictionary.
 
     Returns:
       A GNM instance initialized with placeholder data and any overrides.
     """
-    latest_major_version = gnm_specs.GNMMajorVersion(
-        gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
-    )
     model_data: dict[str, Any] = {
-        'version': gnm_data_loader.major_to_newest_full_version(
-            latest_major_version
-        ),
+        'version': gnm_data_loader.major_to_newest_full_version(major_version),
         'variant': gnm_specs.GNMVariant.HEAD,
         'template_vertex_positions': np.zeros((1, 3), dtype=np.float32),
         'template_joint_positions': np.zeros((1, 3), dtype=np.float32),
