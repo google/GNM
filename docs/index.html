@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNM — The blueprint of digital humans</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E"
+  />
+  <meta
+    name="description"
+    content="Welcome to the GNM Ecosystem: a state-of-the-art family of parametric 3D statistical human models and its associated perception stack, released under the Apache 2.0 license."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body id="top">
+  <main>
+    <!-- Full-Screen Editorial Hero -->
+    <section class="landing-hero" aria-labelledby="hero-title">
+      <div class="hero-bg-layer">
+        <!-- Refined sculptural fallback artwork when hero-splash.png is not yet present -->
+        <svg
+          class="hero-fallback-art"
+          viewBox="0 0 820 900"
+          fill="none"
+          preserveAspectRatio="xMinYMid slice"
+          aria-hidden="true"
+        >
+          <defs>
+            <radialGradient id="gnmGlowA" cx="25%" cy="46%" r="60%">
+              <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22" />
+              <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.09" />
+              <stop offset="100%" stop-color="#f8fafc" stop-opacity="0" />
+            </radialGradient>
+            <linearGradient id="gnmMeshStroke" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1a56db" stop-opacity="0.34" />
+              <stop offset="65%" stop-color="#0ea5e9" stop-opacity="0.16" />
+              <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.02" />
+            </linearGradient>
+          </defs>
+          <rect width="820" height="900" fill="url(#gnmGlowA)" />
+          <g stroke="url(#gnmMeshStroke)" stroke-width="1.25">
+            <ellipse cx="40" cy="440" rx="220" ry="330" />
+            <ellipse cx="40" cy="440" rx="285" ry="400" />
+            <ellipse cx="40" cy="440" rx="355" ry="470" />
+            <ellipse cx="40" cy="440" rx="430" ry="545" />
+            <path d="M-40 160 C180 180 340 290 380 440 C340 600 180 715 -40 740" />
+            <path d="M-40 245 C140 265 260 345 292 440 C260 545 140 625 -40 650" />
+            <path d="M-40 335 C100 350 185 390 212 440 C185 495 100 540 -40 555" />
+            <path d="M0 70 C190 230 220 650 0 830" />
+            <path d="M90 60 C275 235 305 645 95 845" />
+            <path d="M185 90 C360 250 385 630 190 815" />
+            <line x1="-20" y1="440" x2="540" y2="440" stroke-dasharray="4 6" />
+          </g>
+        </svg>
+
+        <img
+          class="hero-splash-img"
+          src="./assets/hero-splash.png"
+          alt=""
+          aria-hidden="true"
+        />
+        <div class="hero-scrim" aria-hidden="true"></div>
+      </div>
+
+      <div class="hero-inner">
+        <div class="hero-spacer" aria-hidden="true"></div>
+        <div class="hero-content">
+          <h1 class="hero-headline" id="hero-title">
+            <span class="hero-wordmark">GNM</span>
+            <span class="hero-tagline">The blueprint of digital humans</span>
+          </h1>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#human-models">
+              <span>Explore Models</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14" />
+                <path d="m13 6 6 6-6 6" />
+              </svg>
+            </a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/google/GNM"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+              </svg>
+              <span>GitHub</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <a class="hero-scroll-cue" href="#overview" aria-label="Scroll to GNM overview">
+        <span>Scroll to explore</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </a>
+    </section>
+
+    <!-- Centered Editorial Introduction -->
+    <section class="intro-section" id="overview" aria-label="GNM Ecosystem overview">
+      <div class="intro-inner">
+        <p class="intro-lead">Welcome to the GNM Ecosystem</p>
+        <p class="intro-body">
+          GNM strives to be <strong>the most accurate and complete 3D parametric human model</strong>.
+          The ecosystem introduces a state-of-the-art family of parametric statistical human models
+          and an associated perception stack.
+        </p>
+        <p class="intro-body">
+          Serving as the blueprint for digital humans, GNM is pronounced as
+          <span class="phonetic">/&#712;d&#658;i&#720;.no&#650;m/</span> in reference to the human genome.
+        </p>
+      </div>
+    </section>
+
+    <!-- Section 1: Human Models -->
+    <section class="landing-section" id="human-models" aria-labelledby="human-models-heading">
+      <div class="section-container">
+        <div class="section-header section-header--wide">
+          <h2 class="section-title" id="human-models-heading">Human Models</h2>
+          <p class="section-subtitle">Anatomically grounded 3D parametric statistical models engineered for fine-grained, disentangled control over human identity, expression, and articulation.</p>
+        </div>
+
+        <div class="card-grid card-grid--2">
+          <!-- Card: GNM Head -->
+          <a class="model-card" href="./head/index.html" id="card-gnm-head">
+            <div class="model-card-media model-card-media--dark">
+              <div class="card-media-fallback" aria-hidden="true">
+                <svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <ellipse cx="60" cy="56" rx="28" ry="36" />
+                  <ellipse cx="60" cy="56" rx="18" ry="36" />
+                  <path d="M33 48 Q60 40 87 48" />
+                  <path d="M34 62 Q60 69 86 62" />
+                  <circle cx="49" cy="50" r="3.5" />
+                  <circle cx="71" cy="50" r="3.5" />
+                </svg>
+              </div>
+              <video
+                autoplay
+                muted
+                loop
+                playsinline
+                preload="metadata"
+                poster="./assets/media/cards/gnm-head-poster.png"
+                data-fallback
+                aria-label="GNM Head 3D model animation"
+              >
+                <source src="./assets/media/cards/gnm-head-loop.mp4" type="video/mp4" />
+              </video>
+              <span class="card-status-badge card-status-badge--live">Available</span>
+            </div>
+            <div class="model-card-body">
+              <div class="model-card-title-row">
+                <h3 class="model-card-title">GNM Head</h3>
+                <span class="model-card-arrow" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12h14" />
+                    <path d="m13 6 6 6-6 6" />
+                  </svg>
+                </span>
+              </div>
+              <p class="model-card-desc">
+                Parametric 3D statistical model of the human head with disentangled identity,
+                expression, and pose control&mdash;including articulated eyes, teeth, and tongue.
+              </p>
+            </div>
+          </a>
+
+          <!-- Card: Upcoming Model (Blurred Preview Placeholder) -->
+          <div class="model-card model-card--placeholder" aria-disabled="true" style="cursor:default;">
+            <div class="model-card-media">
+              <img
+                src="./assets/media/cards/coming-soon-model.png"
+                alt="Upcoming human model preview placeholder"
+                loading="lazy"
+                data-fallback
+              />
+              <span class="card-status-badge" style="background:rgba(255,255,255,0.86);color:var(--ink-secondary);border:1px solid rgba(15,23,42,0.1);">Coming Soon</span>
+            </div>
+            <div class="model-card-body">
+              <div class="model-card-title-row">
+                <h3 class="model-card-title">Coming Soon</h3>
+              </div>
+              <p class="model-card-desc">
+                Additional parametric 3D human models coming soon to the GNM Ecosystem.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Perception Stack -->
+    <section class="landing-section landing-section--alt" id="perception-stack" aria-labelledby="perception-stack-heading">
+      <div class="section-container">
+        <div class="section-header">
+          <h2 class="section-title" id="perception-stack-heading">Perception Stack</h2>
+          <p class="section-subtitle">
+            Companion computer vision and machine learning modules designed to reconstruct, localize,
+            and predict GNM parameters directly from real-world imagery and video.
+          </p>
+        </div>
+
+        <div class="card-grid card-grid--1">
+          <!-- Card: Upcoming Perception Module (Blurred Preview Placeholder) -->
+          <div class="model-card model-card--placeholder" aria-disabled="true" style="cursor:default;">
+            <div class="model-card-media">
+              <img
+                src="./assets/media/cards/coming-soon-perception.png"
+                alt="Upcoming perception module preview placeholder"
+                loading="lazy"
+                data-fallback
+              />
+              <span class="card-status-badge" style="background:rgba(255,255,255,0.86);color:var(--ink-secondary);border:1px solid rgba(15,23,42,0.1);">Coming Soon</span>
+            </div>
+            <div class="model-card-body">
+              <div class="model-card-title-row">
+                <h3 class="model-card-title">Coming Soon</h3>
+              </div>
+              <p class="model-card-desc">
+                Companion perception and parameter estimation modules coming soon to the GNM Ecosystem.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Get Started -->
+    <section class="landing-section" id="get-started" aria-labelledby="get-started-heading">
+      <div class="section-container">
+        <div class="get-started-card">
+          <div>
+            <h2 class="get-started-title" id="get-started-heading">Get Started with GNM</h2>
+            <p class="get-started-text">
+              GNM code and model assets are developed in the open on GitHub and released under the
+              permissive <strong>Apache 2.0</strong> license — free for both non-commercial research
+              and commercial applications.
+            </p>
+            <div class="framework-pills" aria-label="Supported frameworks">
+              <span class="framework-pill">NumPy</span>
+              <span class="framework-pill">JAX</span>
+              <span class="framework-pill">PyTorch</span>
+              <span class="framework-pill">TensorFlow</span>
+              <span class="framework-pill">Python 3.13</span>
+            </div>
+            <div class="get-started-actions">
+              <a
+                class="btn btn-primary"
+                href="https://github.com/google/GNM"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+                </svg>
+                <span>Explore on GitHub</span>
+              </a>
+              <a
+                class="btn btn-secondary"
+                href="https://arxiv.org/abs/2607.23687"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>GNM Head Technical Report</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7 17 17 7" />
+                  <path d="M7 7h10v10" />
+                </svg>
+              </a>
+            </div>
+          </div>
+
+          <div class="quickstart-box" aria-label="Quick-start installation commands">
+            <div class="quickstart-head">
+              <div class="quickstart-tabs" role="tablist" aria-label="Select backend">
+                <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" data-qs-tab="core">Core</button>
+                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="jax">JAX</button>
+                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="pytorch">PyTorch</button>
+                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="all">All + Dev</button>
+              </div>
+              <button type="button" class="qs-copy-btn" id="qs-copy-btn" aria-label="Copy install commands">
+                Copy
+              </button>
+            </div>
+            <pre class="quickstart-code"><code id="quickstart-code"><span class="cmd-comment"># Clone the repository</span>
+<span class="cmd-prompt">$ </span>git clone https://github.com/google/gnm.git
+<span class="cmd-prompt">$ </span>cd gnm
+
+<span class="cmd-comment"># Install core package (NumPy + TensorFlow)</span>
+<span class="cmd-prompt">$ </span>pip install -e .</code></pre>
+            <div class="quickstart-foot">
+              <span>Tested with <code>Python 3.13</code></span>
+              <span>Apache 2.0 License</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="research-strip" aria-label="Related research publications">
+          <p class="research-strip-text">
+            Explore our research work on
+            <a
+              class="research-strip-link"
+              href="https://syntec-research.github.io/publications/index.html"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>Synthetic Technology and Digital Humans</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 17 17 7" />
+                <path d="M7 7h10v10" />
+              </svg>
+            </a>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Data Provenance and Privacy Disclaimer -->
+    <aside class="disclaimer-section" aria-labelledby="disclaimer-heading">
+      <div class="disclaimer-inner">
+        <h2 class="disclaimer-title" id="disclaimer-heading">Data Provenance and Privacy</h2>
+        <div class="disclaimer-grid">
+          <p class="disclaimer-text">
+            <strong>Consented and Synthetic Data Only:</strong> All GNM digital human models and
+            all the perception stack models use only consented or synthetic data. The pipelines that
+            generate landmarks and process data follow the same rule. No non-consented data was used.
+          </p>
+          <p class="disclaimer-text">
+            <strong>Non-Identifying Representation:</strong> GNM models represent general
+            3D geometry and facial expression with parametric values. Predicted parameters are not
+            uniquely identifying. They are intended for 3D reconstruction, fitting, and animation,
+            not for identifying individuals.
+          </p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-brand">
+        <span class="nav-brand-dot" aria-hidden="true"></span>
+        <span>GNM Ecosystem &middot; Generative aNthropometric Model</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/google/GNM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span>Apache 2.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./script.js"></script>
+</body>
+</html>

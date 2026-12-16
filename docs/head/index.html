@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNM Head — A Generative Anthropometric Model of the Human Head</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E"
+  />
+  <meta
+    name="description"
+    content="GNM Head: A Generative Anthropometric Model of the Human Head — interactive 3D shape space, model formulation, anatomical breakdown, basis gallery, and real-time browser demo."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="./head.css" />
+</head>
+<body id="top">
+  <!-- Floating Translucent Glassmorphic Pill Navigation -->
+  <header class="floating-nav-wrap">
+    <nav class="floating-nav" aria-label="GNM Head sections">
+      <a class="nav-brand nav-back-arrow" href="../index.html#human-models">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5" />
+          <path d="m11 18-6-6 6-6" />
+        </svg>
+        <span>GNM Ecosystem</span>
+      </a>
+      <span class="nav-divider" aria-hidden="true"></span>
+      <div class="nav-items">
+        <a class="nav-pill-link is-active" href="#sec1" data-scrollspy="sec1">Shape Space</a>
+        <a class="nav-pill-link" href="#sec2" data-scrollspy="sec2">Formulation</a>
+        <a class="nav-pill-link" href="#sec3" data-scrollspy="sec3">Anatomy</a>
+        <a class="nav-pill-link" href="#sec4" data-scrollspy="sec4">Basis Gallery</a>
+        <a class="nav-pill-link" href="#sec5" data-scrollspy="sec5">3D Demo</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="head-main">
+    <!-- Hero Title, Actions, Full-Width Teaser, & Overview -->
+    <section class="head-hero" aria-labelledby="head-title">
+      <div class="head-hero-header">
+        <h1 class="head-hero-title" id="head-title">GNM Head</h1>
+        <p class="head-hero-subtitle">A Generative Anthropometric Model of the Human Head</p>
+        <div class="head-hero-actions">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/google/GNM/tree/main/gnm/shape#readme"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+            <span>Code on GitHub</span>
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="https://arxiv.org/abs/2607.23687"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>Technical Report</span>
+          </a>
+          <a class="btn btn-secondary" href="#sec5">
+            <span>Launch 3D Demo</span>
+          </a>
+        </div>
+      </div>
+
+      <figure class="hero-teaser" aria-label="GNM Head overview fly-through animation">
+        <div class="hero-teaser-stage">
+          <video
+            id="hero-teaser-video"
+            src="./assets/teaser/gnm_flythrough.mp4"
+            autoplay
+            loop
+            muted
+            playsinline
+            controls
+            preload="auto"
+          ></video>
+        </div>
+      </figure>
+
+      <ul class="head-toc" aria-label="GNM Head sections overview">
+        <li>
+          <a class="head-toc-link" href="#sec1">Shape Space</a>
+          <span>Continuous morphing through the disentangled identity and expression spaces.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec2">Model Formulation</a>
+          <span>Visualizes Equations 1, 2, and 3 of the technical report and shows how the head mesh is constructed from the linear basis and linear blend skinning (LBS).</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec3">Anatomical Breakdown</a>
+          <span>Splits the GNM Head in half to reveal the individual internal anatomical components.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec4">Basis Gallery</a>
+          <span>Visualizes the leading identity and expression components of each anatomical region.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec5">3D Demo</a>
+          <span>Interactive real-time 3D viewer to control individual basis components and articulated pose directly in the browser.</span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 1: Identity & Expression Space
+         ===================================================================== -->
+    <section class="head-section" id="sec1" aria-labelledby="sec1-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec1-heading">
+          <span class="sec-title-name">Identity &amp; Expression Space</span>
+        </h2>
+        <p class="sec-lead">
+          Continuous interpolation through 15 random samples from GNM Head's disentangled linear
+          identity and expression bases.
+        </p>
+      </div>
+
+      <div class="s1-morph-grid">
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Identity Space</h3>
+            <span class="s1-panel-chip">&beta; &isin; &#8477;<sup>253</sup></span>
+          </div>
+          <div class="s1-video-stage">
+            <video
+              id="s1-vid-identity"
+              src="../assets/media/head/sec1/identity_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Identity component dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">253</span>
+              <span class="s1-metric-label">identity components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">170</span><span>head / skin</span></li>
+              <li><span class="s1-part-count">80</span><span>teeth</span></li>
+              <li><span class="s1-part-count">3</span><span>eyeballs</span></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Expression Space</h3>
+            <span class="s1-panel-chip s1-panel-chip--expr">&phi; &isin; &#8477;<sup>383</sup></span>
+          </div>
+          <div class="s1-video-stage">
+            <video
+              id="s1-vid-expression"
+              src="../assets/media/head/sec1/expression_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Expression component dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">383</span>
+              <span class="s1-metric-label">expression components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">100</span><span>left eye region</span></li>
+              <li><span class="s1-part-count">100</span><span>right eye region</span></li>
+              <li><span class="s1-part-count">150</span><span>lower face region</span></li>
+              <li><span class="s1-part-count">32</span><span>tongue</span></li>
+              <li><span class="s1-part-count">1</span><span>eyeball / pupil</span></li>
+            </ul>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 2: Model Formulation
+         ===================================================================== -->
+    <section class="head-section" id="sec2" aria-labelledby="sec2-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec2-heading">
+          <span class="sec-title-name">Model Formulation</span>
+        </h2>
+        <p class="sec-lead">
+          Decomposition of GNM Head into its neutral template mesh, additive identity and expression
+          subspaces, and articulated linear blend skinning (LBS). This process corresponds to
+          Eqs.&nbsp;1&ndash;3 of the technical report.
+        </p>
+      </div>
+
+      <div class="s2-card">
+        <div class="s2-equation-stage">
+          <div
+            class="s2-equation-row"
+            role="group"
+            aria-label="Visual equation: bracket template mesh plus identity plus expression close bracket LBS pose equals final mesh"
+          >
+            <!-- Additive bind-pose group: [ T + Σ β_i I_i + Σ φ_j E_j ] -->
+            <div class="s2-equation-group">
+              <div class="eq-bracket eq-col-1" aria-hidden="true">
+                <svg viewBox="0 0 18 200" preserveAspectRatio="none">
+                  <path d="M16 4 C7 4 4 10 4 22 L4 178 C4 190 7 196 16 196" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-col-2-media" data-part="template">
+                <img src="../assets/media/head/sec2/template.png" alt="Neutral gray GNM template head mesh T" />
+              </div>
+              <div class="eq-caption eq-col-2-cap" data-part="template">
+                <span class="eq-label">template mesh</span>
+                <span class="eq-math"><strong>T</strong></span>
+              </div>
+
+              <div class="eq-op eq-col-3" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-col-4-media" data-part="identity">
+                <video
+                  class="s2-sync-video"
+                  data-role="identity"
+                  src="../assets/media/head/sec2/identity.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Animated identity variation in coral"
+                ></video>
+              </div>
+              <div class="eq-caption eq-col-4-cap" data-part="identity">
+                <span class="eq-label">identity</span>
+                <span class="eq-math">&sum; <i>&beta;</i><sub><i>i</i></sub> <strong>I</strong><sub><i>i</i></sub></span>
+              </div>
+
+              <div class="eq-op eq-col-5" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-col-6-media" data-part="expression">
+                <video
+                  class="s2-sync-video"
+                  data-role="expression"
+                  src="../assets/media/head/sec2/expression.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Animated expression variation in green"
+                ></video>
+              </div>
+              <div class="eq-caption eq-col-6-cap" data-part="expression">
+                <span class="eq-label">expression</span>
+                <span class="eq-math">&sum; <i>&phi;</i><sub><i>j</i></sub> <strong>E</strong><sub><i>j</i></sub></span>
+              </div>
+
+              <div class="eq-bracket eq-col-7" aria-hidden="true">
+                <svg viewBox="0 0 18 200" preserveAspectRatio="none">
+                  <path d="M2 4 C11 4 14 10 14 22 L14 178 C14 190 11 196 2 196" />
+                </svg>
+              </div>
+            </div>
+
+            <!-- Posing and output: ⊙_LBS pose = final mesh -->
+            <div class="s2-equation-rhs">
+              <div class="eq-op eq-col-8" aria-hidden="true" title="Linear Blend Skinning">
+                <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="14" cy="14" r="9.5" />
+                  <circle cx="14" cy="14" r="2.1" fill="currentColor" stroke="none" />
+                </svg>
+                <span class="eq-op-sub">LBS</span>
+              </div>
+
+              <div class="eq-media-wrap eq-col-9-media" data-part="pose">
+                <video
+                  class="s2-sync-video"
+                  data-role="pose"
+                  src="../assets/media/head/sec2/pose.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Animated head, neck, and eye gaze pose in gold"
+                ></video>
+              </div>
+              <div class="eq-caption eq-col-9-cap" data-part="pose">
+                <span class="eq-label">pose</span>
+                <span class="eq-math"><i>L</i>(<strong>V</strong><sub><strong>B</strong></sub>, <strong>X</strong>; <strong>W</strong>)</span>
+              </div>
+
+              <div class="eq-op eq-col-10" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="5" y1="9" x2="19" y2="9" />
+                  <line x1="5" y1="15" x2="19" y2="15" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-col-11-media" data-part="final">
+                <video
+                  class="s2-sync-video"
+                  data-role="final"
+                  src="../assets/media/head/sec2/final_mesh.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Final combined GNM mesh in blue"
+                ></video>
+              </div>
+              <div class="eq-caption eq-col-11-cap" data-part="final">
+                <span class="eq-label">final mesh</span>
+                <span class="eq-math"><i>M</i>(&Theta;; &Psi;)</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="s2-explanation">
+          <p>
+            Given parameters <span class="formula-pill">&Theta; = (&beta;, &phi;, &theta;, &tau;)</span> and learned model data
+            <span class="formula-pill">&Psi; = (<strong>T</strong>, <strong>J</strong>, <strong>I</strong>, <strong>E</strong>, <strong>Q</strong>, <strong>W</strong>, <strong>p</strong>)</span>,
+            GNM forms the bind-pose mesh
+            <span class="formula-pill"><strong>V</strong><sub>B</sub> = <strong>T</strong> + &sum;<sub><i>i</i></sub> <i>&beta;</i><sub><i>i</i></sub> <strong>I</strong><sub><i>i</i></sub> + &sum;<sub><i>j</i></sub> <i>&phi;</i><sub><i>j</i></sub> <strong>E</strong><sub><i>j</i></sub></span>
+            by adding linear <span class="term-dot" style="background:var(--c-identity)"></span>identity offsets
+            (head, teeth, and eyeballs) and <span class="term-dot" style="background:var(--c-expression)"></span>localized expression blendshapes
+            (periocular, lower face, tongue, and pupil) to the <span class="term-dot" style="background:var(--c-template)"></span>template mesh.
+          </p>
+          <p>
+            Identity-conditioned joint centers
+            <span class="formula-pill"><strong>J</strong><sub>B</sub> = <strong>J</strong> + &sum;<sub><i>i</i></sub> <i>&beta;</i><sub><i>i</i></sub> <strong>Q</strong><sub><i>i</i></sub></span>
+            and axis-angle rotations <span class="formula-pill">&theta; &isin; &#8477;<sup>4&times;3</sup></span> (neck, head, left eye, right eye)
+            define global skinning transforms along the kinematic chain <strong>p</strong>. Linear blend skinning
+            <span class="formula-pill"><i>M</i>(&Theta;; &Psi;) = <i>L</i>(<strong>V</strong><sub>B</sub>, <strong>X</strong>(<strong>J</strong><sub>B</sub>, &theta;, &tau;; <strong>p</strong>); <strong>W</strong>)</span>
+            applies the <span class="term-dot" style="background:var(--c-pose)"></span>skeletal pose to obtain the
+            <span class="term-dot" style="background:var(--c-final)"></span>final posed mesh.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 3: Anatomical Breakdown
+         ===================================================================== -->
+    <section class="head-section" id="sec3" aria-labelledby="sec3-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec3-heading">
+          <span class="sec-title-name">Anatomical Breakdown</span>
+        </h2>
+        <p class="sec-lead">
+          GNM Head combines outer facial skin, eyeballs, upper and lower dental arches, and an
+          articulated tongue within a single 17,821-vertex topology. Hover over the model to open
+          the cross-section, inspect each component, and jump directly to its linear basis gallery
+          below.
+        </p>
+      </div>
+
+      <div id="sec3-widget-root"></div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 4: Linear Identity & Expression Bases
+         ===================================================================== -->
+    <section class="head-section" id="sec4" aria-labelledby="sec4-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec4-heading">
+          <span class="sec-title-name">Linear Identity &amp; Expression Bases</span>
+        </h2>
+        <p class="sec-lead">
+          Up to the first 20 principal components per anatomical subspace are animated below.
+          Click any clip to pause or resume.
+        </p>
+      </div>
+
+      <!-- Unified Overview & Part Links Panel -->
+      <div class="s4-overview-panel" aria-label="Basis summary and section links">
+        <div class="s4-overview-col">
+          <div class="s4-overview-head">
+            <h3 class="s4-overview-title">Identity Basis <span style="text-transform:none">(&beta;)</span></h3>
+            <span class="s4-overview-total">253 components</span>
+          </div>
+          <ul class="s4-part-link-list">
+            <li><a href="#sec4-skin-id">Skin / Head</a> <span class="s4-part-note">&mdash; 170 components</span></li>
+            <li><a href="#sec4-teeth-id">Teeth &amp; Gums</a> <span class="s4-part-note">&mdash; 80 components</span></li>
+            <li><a href="#sec4-eyeballs">Eyeballs</a> <span class="s4-part-note">&mdash; 3 components</span></li>
+          </ul>
+        </div>
+
+        <div class="s4-overview-col expr">
+          <div class="s4-overview-head">
+            <h3 class="s4-overview-title">Expression Basis <span style="text-transform:none">(&phi;)</span></h3>
+            <span class="s4-overview-total">383 components</span>
+          </div>
+          <ul class="s4-part-link-list">
+            <li><a href="#sec4-skin-expr">Skin Region Masks</a> <span class="s4-part-note">&mdash; 350 skin components</span></li>
+            <li><a href="#sec4-left-eye-expr">Left Eye Region</a> <span class="s4-part-note">&mdash; 100 components (Right Eye: 100 mirrored)</span></li>
+            <li><a href="#sec4-lower-face-expr">Lower Face Region</a> <span class="s4-part-note">&mdash; 150 components</span></li>
+            <li><a href="#sec4-tongue-expr">Tongue</a> <span class="s4-part-note">&mdash; 32 components (mean offset + 31 PCA)</span></li>
+            <li><a href="#sec4-eyeballs">Eyeball (Pupil Dilation)</a> <span class="s4-part-note">&mdash; 1 component</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- IDENTITY BASES -->
+      <div class="s4-group-heading">
+        <span class="s4-group-tag">Identity</span>
+        <h3>Identity Subspaces (253 Total)</h3>
+      </div>
+
+      <section class="s4-basis-section" id="sec4-skin-id" data-carousel="skin_id"></section>
+      <section class="s4-basis-section" id="sec4-teeth-id" data-carousel="teeth_id"></section>
+
+      <!-- EXPRESSION BASES -->
+      <div class="s4-group-heading">
+        <span class="s4-group-tag expr">Expression</span>
+        <h3>Expression Subspaces (383 Total)</h3>
+      </div>
+
+      <section class="s4-basis-section" id="sec4-skin-expr">
+        <div class="s4-section-top">
+          <div>
+            <h4 class="s4-section-heading">Skin Expression</h4>
+            <p class="s4-section-desc">
+              Soft vertex masks <em>S<sub>r</sub></em> &isin; [0, 1] partition skin expressions into three
+              overlapping anatomical regions, enabling independent periocular and lower-face articulation with
+              exact sagittal symmetry between left and right eyes.
+            </p>
+          </div>
+        </div>
+
+        <figure class="s4-masks-figure">
+          <img
+            src="./assets/sec4/expression_region_masks.png"
+            alt="Expression region vertex masks for left eye, right eye, and lower face with colorbar from 0.0 to 1.0"
+          />
+        </figure>
+
+        <div class="s4-nested-subsection" id="sec4-left-eye-expr" data-carousel="left_eye_expr"></div>
+        <div class="s4-nested-subsection" id="sec4-lower-face-expr" data-carousel="lower_face_expr"></div>
+      </section>
+
+      <section class="s4-basis-section" id="sec4-tongue-expr" data-carousel="tongue_expr"></section>
+
+      <!-- MERGED EYEBALLS (IDENTITY & EXPRESSION) -->
+      <div class="s4-group-heading">
+        <span class="s4-group-tag">Identity</span>
+        <span class="s4-group-tag expr">Expression</span>
+        <h3>Eyeballs</h3>
+      </div>
+
+      <section class="s4-basis-section" id="sec4-eyeballs" data-carousel="eyeballs"></section>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 5: Real-Time Parametric Exploration
+         ===================================================================== -->
+    <section class="head-section" id="sec5" aria-labelledby="sec5-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec5-heading">
+          <span class="sec-title-name">Real-Time Parametric Exploration</span>
+        </h2>
+        <p class="sec-lead">
+          Explore the GNM Head in real time directly in the browser. Adjust leading identity, localized
+          expression, tongue, pupil dilation, and articulated joint-pose parameters.
+        </p>
+      </div>
+
+      <div id="sec5-demo-mount"></div>
+    </section>
+
+    <!-- Citation Card -->
+    <section class="citation-card" aria-labelledby="citation-heading">
+      <div class="citation-head">
+        <h2 class="citation-title" id="citation-heading">Citation</h2>
+        <button type="button" class="citation-copy-btn" id="copy-bibtex-btn">Copy BibTeX</button>
+      </div>
+      <pre class="citation-pre"><code id="bibtex-code">@article{ploumpis2026gnmhead,
+  title={GNM Head: A Generative aNthropometric Model of the human head},
+  author={Ploumpis, S. and Bednarik, J. and Zoss, G. and Guseinov, R. and Prasso, L. and Chandran, P. and Boyne, O. and Choutas, V. and Bolkart, T. and Wang, D. and Chai, M. and Qiu, D. and Winberg, S. and Rainer, G. and Bridgeman, L. and Vicini, D. and Riviere, J. and Boetzel, Y. and Koumis, A. and Busch, J. and Herrera, C. and Still, J. and Ysebert, S. and Lincoln, P. and Escolano, S. O. and Rhemann, C. and Wood, E. and Beeler, T. and Zafeiriou, S.},
+  year={2026},
+  eprint={2607.23687},
+  archivePrefix={arXiv},
+  url={https://arxiv.org/abs/2607.23687},
+}</code></pre>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-brand">
+        <span class="nav-brand-dot" aria-hidden="true"></span>
+        <span>GNM Head &middot; Part of the GNM Ecosystem</span>
+      </div>
+      <div class="footer-links">
+        <a href="../index.html#human-models">&larr; GNM Ecosystem</a>
+        <a href="https://github.com/google/GNM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://arxiv.org/abs/2607.23687" target="_blank" rel="noopener noreferrer">Technical Report</a>
+        <span>Apache 2.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Shared Navigation Script -->
+  <script src="../script.js"></script>
+
+  <!-- Three.js r134 (jsDelivr CDN with SRI), Model & Interactive Widget Scripts -->
+  <script
+    src="https://cdn.jsdelivr.net/npm/three@0.134.0/build/three.min.js"
+    integrity="sha384-9EQoUIJYrv09/oYhSxnw1VpLcfPw3BM9dE7+D/3wGUPeLLa7F9Z6OAoD+i/M6FK9"
+    crossorigin="anonymous"
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/three@0.134.0/examples/js/controls/OrbitControls.js"
+    integrity="sha384-aizNATw2wQruqMN04RDyo9uvO1pHrWXvhHJ8u9R8f5ws1mnKzmVJQUYeBxByY7Gs"
+    crossorigin="anonymous"
+  ></script>
+  <script src="./assets/model/gnm_data.js"></script>
+  <script src="./assets/sec3_widget.js"></script>
+  <script src="./assets/sec5_widget.js"></script>
+
+  <script>
+    (function () {
+      'use strict';
+
+      let sec3Widget = null;
+      let sec5Demo = null;
+
+      /* =====================================================================
+         0. Hero Teaser Viewport-Aware Playback
+         ===================================================================== */
+      (function initHeroTeaser() {
+        const teaserVid = document.getElementById('hero-teaser-video');
+        if (!teaserVid) return;
+        let userPaused = false;
+        let observerPaused = false;
+        teaserVid.addEventListener('pause', () => {
+          if (!observerPaused) userPaused = true;
+        });
+        teaserVid.addEventListener('play', () => {
+          userPaused = false;
+        });
+        if ('IntersectionObserver' in window) {
+          new IntersectionObserver(
+            (entries) => {
+              const inView = entries[0].isIntersecting;
+              if (inView) {
+                observerPaused = false;
+                if (!userPaused) teaserVid.play().catch(() => {});
+              } else if (!teaserVid.paused) {
+                observerPaused = true;
+                teaserVid.pause();
+              }
+            },
+            { rootMargin: '150px 0px', threshold: 0.01 }
+          ).observe(teaserVid);
+        }
+      })();
+
+      /* =====================================================================
+         1. Section 1: Synchronized Identity & Expression Morphing Controller
+         ===================================================================== */
+      (function initSection1() {
+        const vidId = document.getElementById('s1-vid-identity');
+        const vidEx = document.getElementById('s1-vid-expression');
+        if (!vidId || !vidEx) return;
+        const videos = [vidId, vidEx];
+
+        let sec1InView = true;
+
+        function syncSlave() {
+          if (!vidId.duration || !vidEx.duration) return;
+          const drift = Math.abs(vidId.currentTime - vidEx.currentTime);
+          if (drift > 0.12 && !vidEx.seeking) {
+            vidEx.currentTime = vidId.currentTime % vidEx.duration;
+          }
+        }
+
+        const sec1El = document.getElementById('sec1');
+        if ('IntersectionObserver' in window && sec1El) {
+          new IntersectionObserver(
+            (entries) => {
+              sec1InView = entries[0].isIntersecting;
+              if (sec1InView) {
+                syncSlave();
+                videos.forEach((v) => v.play().catch(() => {}));
+              } else {
+                videos.forEach((v) => v.pause());
+              }
+            },
+            { rootMargin: '150px 0px', threshold: 0.01 }
+          ).observe(sec1El);
+        }
+
+        function tick() {
+          if (sec1InView) {
+            syncSlave();
+          }
+          requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      })();
+
+      /* =====================================================================
+         2. Section 2: Synchronized 4-Video Equation Controller
+         ===================================================================== */
+      (function initSection2() {
+        const videos = Array.from(document.querySelectorAll('.s2-sync-video'));
+        if (videos.length === 0) return;
+        const master = videos[videos.length - 1];
+        const followers = videos.slice(0, -1);
+
+        let sec2InView = true;
+
+        function setAllTimes(targetTime) {
+          videos.forEach((v) => {
+            if (Number.isFinite(v.duration) && v.duration > 0) {
+              v.currentTime = Math.min(Math.max(targetTime, 0), v.duration - 0.001);
+            }
+          });
+        }
+
+        function playAll() {
+          if (!sec2InView) return;
+          const t = Number.isFinite(master.currentTime) ? master.currentTime : 0;
+          followers.forEach((v) => {
+            if (Number.isFinite(v.duration) && Math.abs(v.currentTime - t) > 0.04) {
+              v.currentTime = t % v.duration;
+            }
+            v.playbackRate = 1.0;
+          });
+          master.playbackRate = 1.0;
+          Promise.all(videos.map((v) => v.play().catch(() => {})));
+        }
+
+        videos.forEach((v) => v.pause());
+
+        function syncFollowersNow() {
+          const dur = master.duration;
+          if (!Number.isFinite(dur) || dur <= 0) return;
+          const mt = master.currentTime;
+          for (const v of followers) {
+            if (!Number.isFinite(v.duration) || v.duration <= 0) continue;
+            let diff = v.currentTime - mt;
+            if (diff > dur * 0.5) diff -= dur;
+            if (diff < -dur * 0.5) diff += dur;
+            const absDiff = Math.abs(diff);
+            if (absDiff > 0.08) {
+              if (!v.seeking) v.currentTime = mt % v.duration;
+              v.playbackRate = 1.0;
+            } else if (absDiff > 0.015) {
+              v.playbackRate = diff > 0 ? 0.96 : 1.04;
+            } else if (v.playbackRate !== 1.0) {
+              v.playbackRate = 1.0;
+            }
+            if (sec2InView && !master.paused && v.paused) {
+              v.play().catch(() => {});
+            }
+          }
+        }
+
+        master.addEventListener('timeupdate', () => {
+          if (sec2InView) syncFollowersNow();
+        });
+
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && sec2InView) {
+            setAllTimes(master.currentTime || 0);
+            playAll();
+          }
+        });
+
+        const sec2El = document.getElementById('sec2');
+        if ('IntersectionObserver' in window && sec2El) {
+          new IntersectionObserver(
+            (entries) => {
+              sec2InView = entries[0].isIntersecting;
+              if (sec2InView) {
+                playAll();
+              } else {
+                videos.forEach((v) => v.pause());
+              }
+            },
+            { rootMargin: '200px 0px', threshold: 0.01 }
+          ).observe(sec2El);
+        }
+
+        const allReady = Promise.all(
+          videos.map(
+            (v) =>
+              new Promise((resolve) => {
+                if (v.readyState >= 2) {
+                  resolve();
+                } else {
+                  v.addEventListener('loadeddata', resolve, { once: true });
+                  v.addEventListener('canplay', resolve, { once: true });
+                  v.addEventListener('error', resolve, { once: true });
+                }
+              })
+          )
+        );
+        const startTimeout = new Promise((resolve) => setTimeout(resolve, 1500));
+
+        Promise.race([allReady, startTimeout]).then(() => {
+          setAllTimes(0);
+          if (sec2InView) playAll();
+        });
+
+        function syncTick() {
+          if (sec2InView && !master.paused) {
+            syncFollowersNow();
+          }
+          requestAnimationFrame(syncTick);
+        }
+        requestAnimationFrame(syncTick);
+      })();
+
+      /* =====================================================================
+         3. Section 3: Interactive Anatomical Breakdown Widget
+         ===================================================================== */
+      (function initSection3() {
+        const root = document.getElementById('sec3-widget-root');
+        if (!root || !window.GNMSec3Widget) return;
+
+        try {
+          sec3Widget = window.GNMSec3Widget.mount(root, {
+            data: window.GNM_DATA,
+            onNavigate: function (hash) {
+              const target = document.querySelector(hash);
+              if (!target) return;
+              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              target.classList.remove('is-flash');
+              void target.offsetWidth;
+              target.classList.add('is-flash');
+              setTimeout(() => target.classList.remove('is-flash'), 1600);
+            },
+          });
+          window.__sec3Widget = sec3Widget;
+        } catch (err) {
+          console.warn('Section 3 WebGL widget unavailable:', err);
+        }
+      })();
+
+      /* =====================================================================
+         4. Section 4: Per-Part Identity & Expression Basis Carousels
+         ===================================================================== */
+      (function initSection4() {
+        const ASSET_ROOT = '../assets/media/head/sec4';
+        const PER_PAGE = 3;
+
+        function rangeList(prefix, count, labelPrefix, startNum) {
+          const items = [];
+          for (let i = 0; i < count; i++) {
+            const idxStr = String(i).padStart(3, '0');
+            items.push({
+              file: `${prefix}_${idxStr}.mp4`,
+              label: `${labelPrefix} ${i + startNum}`,
+            });
+          }
+          return items;
+        }
+
+        const CAROUSEL_CONFIGS = {
+          skin_id: {
+            title: 'Skin / Head Identity',
+            desc: 'Global cranial, facial, and neck shape variations from the head identity PCA subspace.',
+            subdir: 'skin_id',
+            items: rangeList('head', 20, 'Component', 1),
+          },
+          teeth_id: {
+            title: 'Teeth & Gums Identity',
+            desc: 'Dental arch width, tooth morphology, and occlusion geometry variations.',
+            subdir: 'teeth_id',
+            items: rangeList('teeth', 20, 'Component', 1),
+          },
+          left_eye_expr: {
+            title: 'Left Eye Region Expression',
+            desc: 'Periocular and brow deformations for the left eye region. The right eye region (100 components) is its exact sagittal mirror.',
+            subdir: 'left_eye_expr',
+            items: rangeList('left_eye_region', 20, 'Component', 1),
+          },
+          lower_face_expr: {
+            title: 'Lower Face Region Expression',
+            desc: 'Jaw, lip, cheek, nose, and chin articulation components across the lower face region.',
+            subdir: 'lower_face_expr',
+            items: rangeList('lower_face_region', 20, 'Component', 1),
+          },
+          tongue_expr: {
+            title: 'Tongue Expression',
+            desc: 'Component 0 encodes the centered PCA mean offset (retracted to neutral protruded pose); Components 1\u201319 deform around this mean pose.',
+            subdir: 'tongue_expr',
+            items: [
+              {
+                file: 'tongue_mean.mp4',
+                label: 'Comp. 0 (Mean Offset)',
+              },
+              ...rangeList('tongue', 19, 'Component', 1),
+            ],
+          },
+          eyeballs: {
+            title: 'Eyeball Identity & Expression',
+            desc: 'Two-sphere anatomical eyeball variations (limbal/iris radius and corneal curvature) alongside continuous pupil dilation.',
+            subdir: 'eyeballs',
+            items: [
+              {
+                file: 'eyes_000.mp4',
+                label: 'Identity Component 1',
+              },
+              {
+                file: 'eyes_001.mp4',
+                label: 'Identity Component 2',
+              },
+              {
+                file: 'pupils_000.mp4',
+                label: 'Expression: Pupil Dilation',
+              },
+            ],
+          },
+        };
+
+        const carousels = [];
+
+        function ensureLoaded(v) {
+          const targetSrc = v.dataset.src;
+          if (v.getAttribute('src') !== targetSrc) {
+            v.muted = true;
+            v.defaultMuted = true;
+            v.loop = true;
+            v.playsInline = true;
+            v.preload = 'auto';
+            v.setAttribute('src', targetSrc);
+            v.load();
+          }
+        }
+
+        function releaseVideo(v) {
+          if (!v.paused) v.pause();
+          if (v.hasAttribute('src')) {
+            v.removeAttribute('src');
+            v.preload = 'none';
+            v.load();
+          }
+        }
+
+        function safePlay(v) {
+          v.muted = true;
+          const attempt = () => {
+            if (v.dataset.wantPlay !== '1') return;
+            const p = v.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          };
+          if (v.readyState >= 2) {
+            attempt();
+          } else {
+            v.addEventListener('canplay', attempt, { once: true });
+            attempt();
+          }
+        }
+
+        function syncCarouselPlayback(c) {
+          c.pages.forEach((pageEl, pageIdx) => {
+            const isCurrent = pageIdx === c.page;
+            const videos = pageEl.querySelectorAll('video');
+            videos.forEach((v) => {
+              const wrap = v.closest('.s4-video-wrap');
+              if (c.inView && isCurrent) {
+                ensureLoaded(v);
+                if (v.dataset.userPaused !== '1') {
+                  v.dataset.wantPlay = '1';
+                  safePlay(v);
+                  if (wrap) wrap.classList.remove('is-paused');
+                } else {
+                  v.dataset.wantPlay = '0';
+                  if (!v.paused) v.pause();
+                  if (wrap) wrap.classList.add('is-paused');
+                }
+              } else {
+                v.dataset.wantPlay = '0';
+                releaseVideo(v);
+              }
+            });
+          });
+        }
+
+        function buildCarousel(containerEl, key) {
+          const cfg = CAROUSEL_CONFIGS[key];
+          const total = cfg.items.length;
+          const numPages = Math.ceil(total / PER_PAGE);
+
+          const top = document.createElement('div');
+          top.className = 's4-section-top';
+
+          const headerInfo = document.createElement('div');
+          const headingTag = containerEl.classList.contains('s4-nested-subsection') ? 'h5' : 'h4';
+          headerInfo.innerHTML = `
+            <${headingTag} class="s4-section-heading">${cfg.title}</${headingTag}>
+            <p class="s4-section-desc">${cfg.desc}</p>
+          `;
+          top.appendChild(headerInfo);
+
+          let prevBtn = null;
+          let nextBtn = null;
+          let indicator = null;
+
+          if (numPages > 1) {
+            const controls = document.createElement('div');
+            controls.className = 's4-carousel-controls';
+            controls.innerHTML = `
+              <button type="button" class="s4-nav-btn prev-btn" aria-label="Previous components">
+                <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+              </button>
+              <span class="s4-page-indicator"></span>
+              <button type="button" class="s4-nav-btn next-btn" aria-label="Next components">
+                <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
+            `;
+            prevBtn = controls.querySelector('.prev-btn');
+            nextBtn = controls.querySelector('.next-btn');
+            indicator = controls.querySelector('.s4-page-indicator');
+            top.appendChild(controls);
+          }
+
+          containerEl.appendChild(top);
+
+          const viewport = document.createElement('div');
+          viewport.className = 's4-carousel-viewport';
+          const track = document.createElement('div');
+          track.className = 's4-carousel-track';
+
+          const pages = [];
+          for (let p = 0; p < numPages; p++) {
+            const pageEl = document.createElement('div');
+            pageEl.className = 's4-carousel-page' + (total === 1 ? ' single-card' : '');
+            const slice = cfg.items.slice(p * PER_PAGE, (p + 1) * PER_PAGE);
+            slice.forEach((item) => {
+              const card = document.createElement('article');
+              card.className = 's4-basis-card';
+
+              const wrap = document.createElement('div');
+              wrap.className = 's4-video-wrap';
+              wrap.title = 'Click to pause / resume';
+
+              const vid = document.createElement('video');
+              vid.loop = true;
+              vid.muted = true;
+              vid.defaultMuted = true;
+              vid.playsInline = true;
+              vid.setAttribute('muted', '');
+              vid.setAttribute('playsinline', '');
+              vid.setAttribute('loop', '');
+              vid.preload = 'none';
+              vid.dataset.src = `${ASSET_ROOT}/${cfg.subdir}/${item.file}`;
+
+              const icon = document.createElement('span');
+              icon.className = 's4-pause-overlay';
+              icon.setAttribute('aria-hidden', 'true');
+              icon.innerHTML = '&#10074;&#10074;';
+
+              wrap.appendChild(vid);
+              wrap.appendChild(icon);
+
+              const meta = document.createElement('div');
+              meta.className = 's4-card-meta';
+              const labelEl = document.createElement('span');
+              labelEl.className = 's4-card-label';
+              labelEl.textContent = item.label;
+              meta.appendChild(labelEl);
+
+              card.appendChild(wrap);
+              card.appendChild(meta);
+
+              wrap.addEventListener('click', () => {
+                ensureLoaded(vid);
+                if (vid.paused) {
+                  vid.dataset.userPaused = '0';
+                  vid.dataset.wantPlay = '1';
+                  safePlay(vid);
+                  wrap.classList.remove('is-paused');
+                  icon.innerHTML = '&#10074;&#10074;';
+                } else {
+                  vid.dataset.userPaused = '1';
+                  vid.dataset.wantPlay = '0';
+                  vid.pause();
+                  wrap.classList.add('is-paused');
+                  icon.innerHTML = '&#9654;';
+                }
+              });
+              pageEl.appendChild(card);
+            });
+            track.appendChild(pageEl);
+            pages.push(pageEl);
+          }
+
+          viewport.appendChild(track);
+          containerEl.appendChild(viewport);
+
+          const dots = [];
+          if (numPages > 1) {
+            const dotsWrap = document.createElement('div');
+            dotsWrap.className = 's4-carousel-dots';
+            for (let p = 0; p < numPages; p++) {
+              const dot = document.createElement('button');
+              dot.type = 'button';
+              dot.className = 's4-dot-btn' + (p === 0 ? ' active' : '');
+              const s = p * PER_PAGE + 1;
+              const e = Math.min((p + 1) * PER_PAGE, total);
+              dot.setAttribute('aria-label', `Show components ${s}\u2013${e}`);
+              dot.addEventListener('click', () => goTo(p));
+              dotsWrap.appendChild(dot);
+              dots.push(dot);
+            }
+            containerEl.appendChild(dotsWrap);
+          }
+
+          const state = {
+            el: containerEl,
+            page: 0,
+            numPages,
+            pages,
+            inView: false,
+          };
+
+          function goTo(newPage) {
+            state.page = Math.max(0, Math.min(numPages - 1, newPage));
+            track.style.transform = `translate3d(-${state.page * 100}%, 0, 0)`;
+            if (indicator) {
+              const s = state.page * PER_PAGE + 1;
+              const e = Math.min((state.page + 1) * PER_PAGE, total);
+              indicator.textContent = `${s}\u2013${e} / ${total}`;
+            }
+            if (prevBtn) prevBtn.disabled = state.page === 0;
+            if (nextBtn) nextBtn.disabled = state.page === numPages - 1;
+            dots.forEach((d, idx) => d.classList.toggle('active', idx === state.page));
+            syncCarouselPlayback(state);
+          }
+
+          if (prevBtn) prevBtn.addEventListener('click', () => goTo(state.page - 1));
+          if (nextBtn) nextBtn.addEventListener('click', () => goTo(state.page + 1));
+
+          containerEl.tabIndex = -1;
+          containerEl.addEventListener('keydown', (ev) => {
+            if (ev.key === 'ArrowLeft') goTo(state.page - 1);
+            if (ev.key === 'ArrowRight') goTo(state.page + 1);
+          });
+
+          goTo(0);
+          carousels.push(state);
+        }
+
+        document.querySelectorAll('[data-carousel]').forEach((el) => {
+          buildCarousel(el, el.dataset.carousel);
+        });
+
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              const c = carousels.find((item) => item.el === entry.target);
+              if (!c) return;
+              c.inView = entry.isIntersecting;
+              syncCarouselPlayback(c);
+            });
+          },
+          { rootMargin: '220px 0px', threshold: 0.01 }
+        );
+        carousels.forEach((c) => {
+          const rect = c.el.getBoundingClientRect();
+          if (rect.top < window.innerHeight + 220 && rect.bottom > -220) {
+            c.inView = true;
+            syncCarouselPlayback(c);
+          }
+          observer.observe(c.el);
+        });
+      })();
+
+      /* =====================================================================
+         5. Section 5: Interactive 3D GNM Demo Widget
+         ===================================================================== */
+      (function initSection5() {
+        const mountEl = document.getElementById('sec5-demo-mount');
+        if (!mountEl || !window.GNMSec5Demo) return;
+
+        try {
+          sec5Demo = window.GNMSec5Demo.mount(mountEl);
+          window.__sec5Demo = sec5Demo;
+        } catch (err) {
+          console.warn('Section 5 WebGL demo unavailable:', err);
+        }
+      })();
+
+      /* =====================================================================
+         6. Citation Copy Button
+         ===================================================================== */
+      (function initBibtexCopy() {
+        const btn = document.getElementById('copy-bibtex-btn');
+        const code = document.getElementById('bibtex-code');
+        if (!btn || !code) return;
+        btn.addEventListener('click', () => {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard
+              .writeText(code.textContent || '')
+              .then(() => {
+                btn.classList.add('is-copied');
+                btn.textContent = 'Copied';
+                setTimeout(() => {
+                  btn.classList.remove('is-copied');
+                  btn.textContent = 'Copy BibTeX';
+                }, 1800);
+              })
+              .catch(() => {});
+          }
+        });
+      })();
+    })();
+  </script>
+</body>
+</html>
