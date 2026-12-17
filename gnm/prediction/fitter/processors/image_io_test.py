@@ -32,6 +32,25 @@ import numpy as np
 import PIL.Image
 
 
+def _write_rgb_video(
+    video_path: pathlib.Path,
+    frames: np.ndarray,
+    *,
+    fps: float,
+) -> None:
+  """Writes `(N, H, W, 3)` uint8 RGB frames to `video_path` via OpenCV."""
+  height, width = frames.shape[1:3]
+  fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+  writer = cv2.VideoWriter(str(video_path), fourcc, fps, (width, height))
+  if not writer.isOpened():
+    raise RuntimeError(f"Failed to open cv2.VideoWriter for {video_path}.")
+  try:
+    for frame in frames:
+      writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+  finally:
+    writer.release()
+
+
 class ImageIOTest(absltest.TestCase):
 
   def test_image_list_source_in_memory_arrays(self) -> None:
@@ -70,7 +89,7 @@ class ImageIOTest(absltest.TestCase):
         [np.full((24, 32, 3), i * 40, dtype=np.uint8) for i in range(5)],
         axis=0,
     )
-    media.write_video(str(video_path), raw_frames, fps=10)
+    _write_rgb_video(video_path, raw_frames, fps=10)
 
     source = image_io.VideoSource(path=video_path)
     self.assertEqual(source.read_all().shape, (5, 24, 32, 3))
@@ -281,7 +300,7 @@ class ImageIOTest(absltest.TestCase):
         ],
         axis=0,
     )
-    media.write_video(str(video_path), frames, fps=10)
+    _write_rgb_video(video_path, frames, fps=10)
 
     with self.assertRaisesRegex(ValueError, "max_num_frames"):
       image_io.FramesFromVideoSource(path=video_path, max_num_frames=0)
@@ -303,7 +322,7 @@ class ImageIOTest(absltest.TestCase):
     video_path = temp_dir / "red.mp4"
     frames = np.zeros((2, 16, 16, 3), dtype=np.uint8)
     frames[:, :, :, 0] = 220
-    media.write_video(str(video_path), frames, fps=10)
+    _write_rgb_video(video_path, frames, fps=10)
 
     decoded = image_io.VideoSource(path=video_path).read_all()
     self.assertEqual(decoded.shape, (2, 16, 16, 3))
@@ -335,7 +354,7 @@ class ImageIOTest(absltest.TestCase):
         ],
         axis=0,
     )
-    media.write_video(str(video_path), raw_frames, fps=10)
+    _write_rgb_video(video_path, raw_frames, fps=10)
     self.assertEqual(image_io.count_video_frames(video_path), 5)
 
     with self.assertRaises(FileNotFoundError):
@@ -387,8 +406,8 @@ class ImageIOTest(absltest.TestCase):
     green_frame[:, :, 1] = 220
     blue_frame = np.zeros((16, 16, 3), dtype=np.uint8)
     blue_frame[:, :, 2] = 220
-    media.write_video(
-        str(video_path),
+    _write_rgb_video(
+        video_path,
         np.stack([red_frame, green_frame, blue_frame], axis=0),
         fps=10,
     )
@@ -416,7 +435,7 @@ class ImageIOTest(absltest.TestCase):
     source_video = temp_dir / "source.mp4"
     frames = np.zeros((2, 16, 16, 3), dtype=np.uint8)
     frames[:, :, :, 0] = 220
-    media.write_video(str(source_video), frames, fps=10)
+    _write_rgb_video(source_video, frames, fps=10)
     video_bytes = source_video.read_bytes()
 
     virtual_path = epath.Path("/virtual/ws/sample.mp4")
@@ -476,7 +495,7 @@ class ImageIOTest(absltest.TestCase):
     temp_dir = pathlib.Path(self.create_tempdir().full_path)
     video_path = temp_dir / "ten_fps.mp4"
     frames = np.zeros((2, 16, 16, 3), dtype=np.uint8)
-    media.write_video(str(video_path), frames, fps=10)
+    _write_rgb_video(video_path, frames, fps=10)
     self.assertAlmostEqual(
         image_io.get_video_fps(video_path, default_fps=25.0), 10.0, places=1
     )

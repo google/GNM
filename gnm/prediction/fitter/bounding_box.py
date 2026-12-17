@@ -128,8 +128,11 @@ class BoundingBox(data_container.DataContainer):
           "Expected at least 1D bounding box with last dimension 4"
           f" ([x, y, width, height]), got shape {xywh_array.shape}."
       )
-    x_min, y_min, width, height = jnp.split(xywh_array, 4, axis=-1)
-    xyxy = jnp.concatenate(
+    x_min = xywh_array[..., 0]
+    y_min = xywh_array[..., 1]
+    width = xywh_array[..., 2]
+    height = xywh_array[..., 3]
+    xyxy = jnp.stack(
         [x_min, y_min, x_min + width, y_min + height],
         axis=-1,
     )
@@ -150,8 +153,11 @@ class BoundingBox(data_container.DataContainer):
           " ([center_x, center_y, width, height]), got shape"
           f" {cxcywh_array.shape}."
       )
-    center_x, center_y, width, height = jnp.split(cxcywh_array, 4, axis=-1)
-    xyxy = jnp.concatenate(
+    center_x = cxcywh_array[..., 0]
+    center_y = cxcywh_array[..., 1]
+    width = cxcywh_array[..., 2]
+    height = cxcywh_array[..., 3]
+    xyxy = jnp.stack(
         [
             center_x - 0.5 * width,
             center_y - 0.5 * height,

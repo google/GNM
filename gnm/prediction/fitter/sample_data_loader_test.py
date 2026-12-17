@@ -123,8 +123,14 @@ class SampleDataLoaderTest(parameterized.TestCase):
       sample_data_loader.resolve_media_paths("../escape.jpg")
     with self.assertRaisesRegex(FileNotFoundError, "not found"):
       sample_data_loader.resolve_media_paths("unknown/sample.jpg")
+    missing_path = (
+        epath.Path(self.create_tempdir().full_path)
+        / "nonexistent"
+        / "path"
+        / "image.jpg"
+    )
     with self.assertRaisesRegex(FileNotFoundError, "Media path not found"):
-      sample_data_loader.resolve_media_paths("/nonexistent/path/image.jpg")
+      sample_data_loader.resolve_media_paths(missing_path)
 
   def test_read_and_scale_video_frames_empty_video_raises(self) -> None:
     with mock.patch.object(
