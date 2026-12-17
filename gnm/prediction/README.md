@@ -109,7 +109,11 @@ for additional environment options.
    pip install -e ".[predict-all]"
    ```
 
-   To install without Mitsuba rendering, run `pip install -e ".[predict]"`.
+3. Install GNM Prediction with all dependencies:
+
+   ```bash
+   pip install -e ".[predict-all]"
+   ```
 
 ### Runtime Prerequisites (LLVM and `ffmpeg`)
 

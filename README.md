@@ -30,13 +30,15 @@ Here we list all the available GNM packages:
 
 | Package | Description | Status | Teaser |
 | :---: | :--- | :---: | :---: |
-| **[GNM Head](gnm/shape/README.md)**  | Parametric 3D statistical human head and face geometry model providing fine-grained, disentangled control over identity, expressions, and head pose. The model contains controllable internal anatomy including eyeballs, teeth and tongue. Includes multi-framework backend support for **NumPy**, **JAX**, **PyTorch**, and **TensorFlow**, along with semantic parameter sampling. <br><br>*Technical report*: [GNM Head: A Generative aNthropometric Model of the human head](https://arxiv.org/abs/2607.23687) | [![CI Linux](https://github.com/google/gnm/actions/workflows/ci-shape-linux.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-linux.yml)<br>[![CI macOS](https://github.com/google/gnm/actions/workflows/ci-shape-macos.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-macos.yml)<br>[![CI Windows](https://github.com/google/gnm/actions/workflows/ci-shape-windows.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-windows.yml)<br>[![Lint](https://github.com/google/gnm/actions/workflows/lint.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/lint.yml) | ![GNM Head Teaser](gnm/shape/assets/readme/teaser_heads_cropped.gif) ![GNM Head demo teaser](gnm/shape/assets/readme/gnm_head_demo.gif)
+| **[GNM Head](gnm/shape/README.md)**  | Parametric 3D statistical human head and face geometry model providing fine-grained, disentangled control over identity, expressions, and head pose. The model contains controllable internal anatomy including eyeballs, teeth and tongue. Includes multi-framework backend support for **NumPy**, **JAX**, **PyTorch**, and **TensorFlow**, along with semantic parameter sampling. <br><br>*Technical report*: [GNM Head: A Generative aNthropometric Model of the human head](https://arxiv.org/abs/2607.23687) | [![CI Linux](https://github.com/google/gnm/actions/workflows/ci-shape-linux.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-linux.yml)<br>[![CI macOS](https://github.com/google/gnm/actions/workflows/ci-shape-macos.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-macos.yml)<br>[![CI Windows](https://github.com/google/gnm/actions/workflows/ci-shape-windows.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-shape-windows.yml)<br>[![Lint](https://github.com/google/gnm/actions/workflows/lint.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/lint.yml) | ![GNM Head Teaser](gnm/shape/assets/readme/teaser_heads_cropped.gif) ![GNM Head demo teaser](gnm/shape/assets/readme/gnm_head_demo.gif) |
+| **[GNM Prediction](gnm/prediction/README.md)** | Inference and optimization suite for the GNM Ecosystem, which converts unconstrained RGB images and monocular video into expressive 3D GNM Head meshes. | [![CI Linux](https://github.com/google/gnm/actions/workflows/ci-prediction-linux.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-prediction-linux.yml)<br>[![CI macOS](https://github.com/google/gnm/actions/workflows/ci-prediction-macos.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-prediction-macos.yml)<br>[![CI Windows](https://github.com/google/gnm/actions/workflows/ci-prediction-windows.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/ci-prediction-windows.yml)<br>[![Lint](https://github.com/google/gnm/actions/workflows/lint.yml/badge.svg)](https://github.com/google/gnm/actions/workflows/lint.yml) | ![GNM Prediction teaser: Input Video to 2D Landmarks, Fitted 3D GNM Head, and OpenXR Character](gnm/prediction/assets/teaser.png) |
 
 ## Repository Structure
 
 ```text
 gnm/
 ├── gnm/
+│   ├── prediction/         # GNM Prediction inference and optimization suite
 │   └── shape/              # GNM Shape parametric 3D human model library
 ├── assets/readme/          # Ecosystem documentation assets
 ├── CONTRIBUTING.md         # Contribution guidelines
@@ -47,7 +49,7 @@ gnm/
 
 ## Installation
 
-### 1. Prerequisites
+### 1. Environment
 
 GNM requires **Python 3.12+** (tested with Python 3.12 and 3.13). Before
 installing, create and activate a clean virtual environment using your preferred
@@ -58,39 +60,56 @@ mamba create -n gnm python=3.12
 mamba activate gnm
 ```
 
-### 2. Install GNM
+### 2. Runtime Prerequisites (LLVM and `ffmpeg`)
 
-Clone the repository and install the package using `pip` into your active
-environment. You can install only the backend frameworks you need:
+GNM Prediction uses Mitsuba for 3D mesh and avatar rendering
+(`GNMMeshVisualizer`, `GNMStudioVisualizer`, `OpenXRAvatarVisualizer`, and the
+GMR and Fitter examples). By default, Mitsuba runs on Dr.Jit's `llvm_ad_rgb` CPU
+backend, which requires LLVM (unless you pass `device=RenderDevice.GPU` on an
+NVIDIA CUDA GPU):
+
+*   **Linux:** Nothing special is usually needed; system LLVM (e.g., from
+    graphics/Mesa packages) is typically picked up automatically. On minimal or
+    headless containers without LLVM, install a packaged LLVM >= 15 (such as
+    `sudo apt-get install libllvm18`).
+*   **macOS:** Install Homebrew LLVM and point `DRJIT_LIBLLVM_PATH` to
+    `libLLVM.dylib`:
+
+    ```bash
+    brew install llvm
+    export DRJIT_LIBLLVM_PATH="$(brew --prefix llvm)/lib/libLLVM.dylib"
+    ```
+
+*   **Windows:** The PyPI `drjit`/`mitsuba` wheels do not bundle `LLVM-C.dll`,
+    and `conda-forge` packages it under a versioned name such as `libllvm19`.
+    Install LLVM either via `mamba`/`conda`:
+
+    ```powershell
+    mamba install -n gnm -c conda-forge libllvm19
+    $env:DRJIT_LIBLLVM_PATH = "<env_path>\Library\bin\LLVM-C.dll"
+    ```
+
+    or via the official Windows LLVM installer
+    (`winget install -e --id LLVM.LLVM`) and set
+    `$env:DRJIT_LIBLLVM_PATH = "C:\Program Files\LLVM\bin\LLVM-C.dll"`.
+*   **Video I/O:** The video examples use `mediapy`, which requires `ffmpeg` on
+    `PATH` (e.g., `brew install ffmpeg` on macOS, `sudo apt-get install ffmpeg`
+    on Ubuntu/Debian, or `mamba install -n gnm -c conda-forge ffmpeg` on
+    Windows).
+*   **Kaggle downloads (optional):** Loading checkpoints with
+    `GNMRemoteSource.KAGGLE` requires `pip install kagglehub`.
+
+### 3. Install GNM
+
+Install the full ecosystem using the commands below. If you prefer to install
+the independent ecosystem components, please see instructions on their
+designated README pages.
 
 ```bash
 git clone https://github.com/google/gnm.git
 cd gnm
+pip install -e ".[all]"
 ```
-
-*   **Core (NumPy + TensorFlow only):**
-
-    ```bash
-    pip install -e .
-    ```
-
-*   **With JAX support:**
-
-    ```bash
-    pip install -e ".[jax]"
-    ```
-
-*   **With PyTorch support:**
-
-    ```bash
-    pip install -e ".[pytorch]"
-    ```
-
-*   **All supported frameworks and development tools:**
-
-    ```bash
-    pip install -e ".[all,dev]"
-    ```
 
 ## Citation
 If you use any part of the GNM Ecosystem in your work, please consider citing

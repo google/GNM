@@ -55,10 +55,44 @@ gnm/shape/
 └── semantic_sampler.py     # Semantic parameter sampling (identities/expressions)
 ```
 
-## Getting Started
+## Installation Instructions
 
-See the [root README](https://github.com/google/gnm/blob/main/README.md#installation)
-for prerequisites and installation instructions.
+See the [root README](https://github.com/google/gnm/blob/main/README.md#1-environment)
+for environment setup.
+
+Clone the repository and install the package using `pip` into your active
+environment. You can install only the backend frameworks you need:
+
+```bash
+git clone https://github.com/google/gnm.git
+cd gnm
+```
+
+*   **Core (NumPy + TensorFlow only):**
+
+    ```bash
+    pip install -e .
+    ```
+
+*   **With JAX support:**
+
+    ```bash
+    pip install -e ".[jax]"
+    ```
+
+*   **With PyTorch support:**
+
+    ```bash
+    pip install -e ".[pytorch]"
+    ```
+
+*   **All supported frameworks and development tools:**
+
+    ```bash
+    pip install -e ".[shape-all,dev]"
+    ```
+
+## Getting Started
 
 ### Loading the GNM Model
 
