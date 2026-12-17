@@ -20,3 +20,4 @@ import enum
 class GNMMajorVersion(enum.StrEnum):
   """Specifies GNM major version. Use for version-dependent behavior."""
   V3 = '3'
+  V4 = '4'
