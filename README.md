@@ -1,4 +1,8 @@
-# GNM: Generative aNthropometric Model and Ecosystem
+<h1 align="center">GNM: Generative aNthropometric Model and Ecosystem</h1>
+
+<h3 align="center">
+  [ <a href="https://google.github.io/GNM/">🌐 Project Webpage</a> ]
+</h3>
 
 ![GNM Teaser Image](assets/readme/gnm_logo.png)
 
@@ -22,6 +26,7 @@ both non-commercial and commercial applications.
 
 ## News
 
+  - [2026-12-17]: ❄️🎄 The GNM Ecosystem keeps growing just in time for the holidays! Say hello to [GNM Prediction](gnm/prediction/README.md), the very first release in our perception stack — explore it and more on our [webpage](https://google.github.io/GNM/)!
   - [2026-07-28]: Official [technical report](https://arxiv.org/abs/2607.23687) for the GNM Head released! 🚀🚀🚀
 
 ## GNM Ecosystem Packages
