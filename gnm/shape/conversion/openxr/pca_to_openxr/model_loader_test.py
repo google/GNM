@@ -108,9 +108,16 @@ class ModelLoaderTest(parameterized.TestCase):
           epath.Path('/xdg/cache/gnm/models'),
       )
 
-    with mock.patch.dict(os.environ, {}, clear=True):
+    environment_without_cache_overrides = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ('GNM_CACHE_DIR', 'XDG_CACHE_HOME')
+    }
+    with mock.patch.dict(
+        os.environ, environment_without_cache_overrides, clear=True
+    ):
       cache_dir = model_loader.get_default_mapper_cache_dir()
-      self.assertTrue(str(cache_dir).endswith('.cache/gnm/models'))
+      self.assertEqual(cache_dir.parts[-3:], ('.cache', 'gnm', 'models'))
 
   def test_http_download_caches_and_verifies_sha256(self):
     metadata_bytes = b'{"gnm_shape_version": "V_TEST"}'

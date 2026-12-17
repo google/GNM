@@ -140,7 +140,19 @@ class OSSModelLoadersTest(parameterized.TestCase):
       )
 
   def test_get_default_prediction_cache_dir_default_fallback(self):
-    with mock.patch.dict(os.environ, {}, clear=True):
+    environment_without_cache_overrides = {
+        key: value
+        for key, value in os.environ.items()
+        if key
+        not in (
+            'GNM_PREDICTION_CACHE_DIR',
+            'GNM_CACHE_DIR',
+            'XDG_CACHE_HOME',
+        )
+    }
+    with mock.patch.dict(
+        os.environ, environment_without_cache_overrides, clear=True
+    ):
       expected = epath.Path(
           pathlib.Path('~/.cache/gnm/prediction').expanduser()
       )
