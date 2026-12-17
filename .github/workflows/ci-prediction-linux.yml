@@ -1,0 +1,31 @@
+name: Prediction Linux
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    # Run weekly on Sundays at 00:00 UTC to catch regressions caused by upstream dependency updates
+    - cron: '0 0 * * 0'
+  workflow_dispatch:
+
+# Restrict default permissions of GITHUB_TOKEN to read-only for repository contents.
+permissions:
+  contents: read
+
+# Concurrency group ensures that only one workflow run per branch/PR is active at a time.
+# If a new commit is pushed, any running job for that PR/branch is cancelled.
+concurrency:
+  group: ci-prediction-linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prediction-linux:
+    name: Prediction Linux
+    uses: ./.github/workflows/reusable-test.yml
+    with:
+      os: ubuntu-latest
+      extras: "predict,dev"
+      test-path: "gnm/prediction"
+      ignore-subdir: "fitter/visualization"
