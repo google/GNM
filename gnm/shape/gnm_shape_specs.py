@@ -23,6 +23,7 @@ class GNMShapeVersion(enum.StrEnum):
   Use ONLY to identify serialized data and for logging.
   """
   V3_0 = '3.0'
+  V4_0 = '4.0'
 
 
 class GNMShapeVariant(enum.StrEnum):
