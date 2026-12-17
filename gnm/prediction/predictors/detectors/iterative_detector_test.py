@@ -355,7 +355,9 @@ class IterativeDetectorTest(parameterized.TestCase):
     )
 
     with np.errstate(over='raise', invalid='raise'):
+      caller_policy = np.geterr()
       self.assertEmpty(detector.predict_from_image(_blank_image()))
+      self.assertEqual(np.geterr(), caller_policy)
     self.assertLen(model.recorded_rois, 1)
 
   def test_later_step_oversized_image_raises(self):
