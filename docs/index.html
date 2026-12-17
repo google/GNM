@@ -19,7 +19,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
 </head>
 <body id="top">
   <main>
@@ -80,7 +80,14 @@
           </h1>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#human-models">
-              <span>Explore Models</span>
+              <span>Models</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14" />
+                <path d="m13 6 6 6-6 6" />
+              </svg>
+            </a>
+            <a class="btn btn-accent-alt" href="#perception-stack">
+              <span>Perception Stack</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 12h14" />
                 <path d="m13 6 6 6-6 6" />
@@ -130,10 +137,14 @@
       <div class="section-container">
         <div class="section-header section-header--wide">
           <h2 class="section-title" id="human-models-heading">Human Models</h2>
-          <p class="section-subtitle">Anatomically grounded 3D parametric statistical models engineered for fine-grained, disentangled control over human identity, expression, and articulation.</p>
+          <p class="section-subtitle">
+            Anatomically grounded 3D parametric statistical model of the human head engineered for
+            fine-grained, disentangled control over human face identity, expression, and
+            articulation.
+          </p>
         </div>
 
-        <div class="card-grid card-grid--2">
+        <div class="card-grid card-grid--1">
           <!-- Card: GNM Head -->
           <a class="model-card" href="./head/index.html" id="card-gnm-head">
             <div class="model-card-media model-card-media--dark">
@@ -177,27 +188,6 @@
               </p>
             </div>
           </a>
-
-          <!-- Card: Upcoming Model (Blurred Preview Placeholder) -->
-          <div class="model-card model-card--placeholder" aria-disabled="true" style="cursor:default;">
-            <div class="model-card-media">
-              <img
-                src="./assets/media/cards/coming-soon-model.png"
-                alt="Upcoming human model preview placeholder"
-                loading="lazy"
-                data-fallback
-              />
-              <span class="card-status-badge" style="background:rgba(255,255,255,0.86);color:var(--ink-secondary);border:1px solid rgba(15,23,42,0.1);">Coming Soon</span>
-            </div>
-            <div class="model-card-body">
-              <div class="model-card-title-row">
-                <h3 class="model-card-title">Coming Soon</h3>
-              </div>
-              <p class="model-card-desc">
-                Additional parametric 3D human models coming soon to the GNM Ecosystem.
-              </p>
-            </div>
-          </div>
         </div>
       </div>
     </section>
@@ -214,26 +204,44 @@
         </div>
 
         <div class="card-grid card-grid--1">
-          <!-- Card: Upcoming Perception Module (Blurred Preview Placeholder) -->
-          <div class="model-card model-card--placeholder" aria-disabled="true" style="cursor:default;">
+          <!-- Card: GNM Head Prediction -->
+          <a class="model-card" href="./prediction/index.html" id="card-gnm-prediction">
             <div class="model-card-media">
+              <div class="card-media-fallback" aria-hidden="true">
+                <svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <circle cx="28" cy="40" r="6" />
+                  <circle cx="28" cy="60" r="6" />
+                  <circle cx="28" cy="80" r="6" />
+                  <circle cx="60" cy="48" r="6" />
+                  <circle cx="60" cy="72" r="6" />
+                  <circle cx="92" cy="60" r="7" />
+                  <path d="M34 40 L54 48 M34 60 L54 48 M34 60 L54 72 M34 80 L54 72 M66 48 L85 60 M66 72 L85 60" />
+                </svg>
+              </div>
               <img
-                src="./assets/media/cards/coming-soon-perception.png"
-                alt="Upcoming perception module preview placeholder"
+                src="./assets/media/cards/gnm-prediction.png"
+                alt="GNM Head Prediction neural parameter estimation preview"
                 loading="lazy"
                 data-fallback
               />
-              <span class="card-status-badge" style="background:rgba(255,255,255,0.86);color:var(--ink-secondary);border:1px solid rgba(15,23,42,0.1);">Coming Soon</span>
+              <span class="card-status-badge card-status-badge--live">Available</span>
             </div>
             <div class="model-card-body">
               <div class="model-card-title-row">
-                <h3 class="model-card-title">Coming Soon</h3>
+                <h3 class="model-card-title">GNM Head Prediction</h3>
+                <span class="model-card-arrow" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12h14" />
+                    <path d="m13 6 6 6-6 6" />
+                  </svg>
+                </span>
               </div>
               <p class="model-card-desc">
-                Companion perception and parameter estimation modules coming soon to the GNM Ecosystem.
+                End-to-end inference and temporal fitting suite turning unconstrained images and
+                monocular video into expressive 3D GNM meshes and OpenXR blendshapes.
               </p>
             </div>
-          </div>
+          </a>
         </div>
       </div>
     </section>
@@ -249,13 +257,6 @@
               permissive <strong>Apache 2.0</strong> license — free for both non-commercial research
               and commercial applications.
             </p>
-            <div class="framework-pills" aria-label="Supported frameworks">
-              <span class="framework-pill">NumPy</span>
-              <span class="framework-pill">JAX</span>
-              <span class="framework-pill">PyTorch</span>
-              <span class="framework-pill">TensorFlow</span>
-              <span class="framework-pill">Python 3.13</span>
-            </div>
             <div class="get-started-actions">
               <a
                 class="btn btn-primary"
@@ -285,45 +286,89 @@
 
           <div class="quickstart-box" aria-label="Quick-start installation commands">
             <div class="quickstart-head">
-              <div class="quickstart-tabs" role="tablist" aria-label="Select backend">
-                <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" data-qs-tab="core">Core</button>
-                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="jax">JAX</button>
-                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="pytorch">PyTorch</button>
-                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="all">All + Dev</button>
+              <div class="quickstart-tabs" role="tablist" aria-label="Select install scope">
+                <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" data-qs-cat="full">Full Ecosystem</button>
+                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-cat="models">Human Models</button>
+                <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-cat="prediction">Prediction</button>
               </div>
               <button type="button" class="qs-copy-btn" id="qs-copy-btn" aria-label="Copy install commands">
                 Copy
               </button>
             </div>
+            <div class="quickstart-subhead" id="quickstart-subhead" hidden>
+              <span class="qs-sublabel">Backend</span>
+              <div class="quickstart-subtabs" id="quickstart-subtabs" role="tablist" aria-label="Select framework backend"></div>
+            </div>
             <pre class="quickstart-code"><code id="quickstart-code"><span class="cmd-comment"># Clone the repository</span>
 <span class="cmd-prompt">$ </span>git clone https://github.com/google/gnm.git
 <span class="cmd-prompt">$ </span>cd gnm
 
-<span class="cmd-comment"># Install core package (NumPy + TensorFlow)</span>
-<span class="cmd-prompt">$ </span>pip install -e .</code></pre>
+<span class="cmd-comment"># Install the full GNM Ecosystem</span>
+<span class="cmd-prompt">$ </span>pip install -e ".[all]"</code></pre>
             <div class="quickstart-foot">
               <span>Tested with <code>Python 3.13</code></span>
               <span>Apache 2.0 License</span>
             </div>
           </div>
         </div>
+      </div>
+    </section>
 
-        <div class="research-strip" aria-label="Related research publications">
-          <p class="research-strip-text">
-            Explore our research work on
+    <!-- Section 4: Research Publications (white alternating section) -->
+    <section class="landing-section landing-section--alt research-section" id="research" aria-labelledby="research-heading">
+      <div class="section-container">
+        <div class="research-spotlight">
+          <div class="research-spotlight-head">
+            <div class="research-spotlight-copy">
+              <h2 class="research-spotlight-title" id="research-heading">
+                Explore our research work on Digital Humans
+              </h2>
+              <p class="research-spotlight-sub">
+                Publications across 3D human modeling, photorealistic neural avatars, relighting, garments, and spatial perception.
+              </p>
+            </div>
             <a
-              class="research-strip-link"
+              class="research-spotlight-cta"
               href="https://syntec-research.github.io/publications/index.html"
               target="_blank"
               rel="noopener noreferrer"
             >
-              <span>Synthetic Technology and Digital Humans</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <span>View Publications</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M7 17 17 7" />
                 <path d="M7 7h10v10" />
               </svg>
             </a>
-          </p>
+          </div>
+
+          <div class="research-filmstrip" aria-hidden="true">
+            <div class="research-filmstrip-track">
+              <div class="research-filmstrip-group">
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_01.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_02.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_03.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_04.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_05.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_06.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_07.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_08.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_09.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_10.webp" alt="" decoding="async" /></div>
+              </div>
+              <div class="research-filmstrip-group">
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_01.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_02.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_03.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_04.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_05.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_06.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_07.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_08.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_09.webp" alt="" decoding="async" /></div>
+                <div class="research-filmstrip-frame"><img src="./assets/media/research/pub_10.webp" alt="" decoding="async" /></div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -339,7 +384,7 @@
             generate landmarks and process data follow the same rule. No non-consented data was used.
           </p>
           <p class="disclaimer-text">
-            <strong>Non-Identifying Representation:</strong> GNM models represent general
+            <strong>Non-Identifying Representation:</strong> GNM Head and GNM Body represent general
             3D geometry and facial expression with parametric values. Predicted parameters are not
             uniquely identifying. They are intended for 3D reconstruction, fitting, and animation,
             not for identifying individuals.
@@ -362,6 +407,6 @@
     </div>
   </footer>
 
-  <script src="./script.js"></script>
+  <script src="./script.js?v=4"></script>
 </body>
 </html>

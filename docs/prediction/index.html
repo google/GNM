@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNM Head Prediction | GNM Ecosystem</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E"
+  />
+  <meta
+    name="description"
+    content="GNM Head Prediction: 729-landmark regression (GLR), feed-forward 3D mesh reconstruction (GMR), multi-stage JAX fitting, and 68 OpenXR facial blendshapes for real-time avatars."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="./prediction.css" />
+</head>
+<body id="top" data-asset-root="..">
+  <!-- Floating Translucent Glassmorphic Pill Navigation -->
+  <header class="floating-nav-wrap">
+    <nav class="floating-nav" aria-label="GNM Prediction sections">
+      <a class="nav-brand nav-back-arrow" href="../index.html#perception-stack">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5" />
+          <path d="m11 18-6-6 6-6" />
+        </svg>
+        <span>GNM Ecosystem</span>
+      </a>
+      <span class="nav-divider" aria-hidden="true"></span>
+      <div class="nav-items">
+        <a class="nav-pill-link" href="#sec1" data-scrollspy="sec1">Pipeline</a>
+        <a class="nav-pill-link" href="#sec2" data-scrollspy="sec2">Models</a>
+        <a class="nav-pill-link" href="#sec3" data-scrollspy="sec3">Fitting</a>
+        <a class="nav-pill-link" href="#sec-pose" data-scrollspy="sec-pose">Pose Stability</a>
+        <a class="nav-pill-link" href="#sec4" data-scrollspy="sec4">OpenXR</a>
+        <a class="nav-pill-link" href="#sec5" data-scrollspy="sec5">For Everyone</a>
+        <a class="nav-pill-link" href="#sec6" data-scrollspy="sec6">Try It</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="head-main">
+    <!-- Hero Title, Actions, Full-Width Preview Teaser, & Overview -->
+    <section class="head-hero" aria-labelledby="pred-title">
+      <div class="head-hero-header">
+        <h1 class="head-hero-title" id="pred-title">GNM Head Prediction</h1>
+        <p class="head-hero-subtitle">
+          From images and video to 3D GNM Heads
+        </p>
+        <div class="head-hero-actions">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/google/GNM"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+            <span>Code on GitHub</span>
+          </a>
+          <a class="btn btn-secondary" href="#sec6">
+            <span>Try in Colab</span>
+          </a>
+          <a
+            class="btn btn-secondary"
+            href="../head/index.html"
+          >
+            <span>Explore GNM Head</span>
+          </a>
+        </div>
+      </div>
+
+      <figure class="hero-teaser" aria-label="GNM Head Prediction overview video">
+        <div class="hero-teaser-stage">
+          <video
+            id="hero-teaser-video"
+            src="./assets/teaser/gnm_prediction_preview.mp4"
+            poster="./assets/posters/hero_poster.jpg"
+            loop
+            muted
+            playsinline
+            controls
+            preload="none"
+          ></video>
+        </div>
+      </figure>
+
+      <ul class="head-toc" aria-label="GNM Prediction sections overview">
+        <li>
+          <a class="head-toc-link" href="#sec1">Pipeline</a>
+          <span>A look at each stage of GNM Prediction, from detecting dense facial landmarks to fitting.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec2">Models</a>
+          <span>Take a look at our GNM Landmark Regressor (GLR) and our feed-forward GNM Mesh Regressor (GMR).</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec3">Fitting</a>
+          <span>Our JAX fitter refines the feed-forward GMR predictions with dense facial landmarks from GLR and enforces a shared GNM identity across a video, alongside other anatomical constraints, to provide consistent GNM parameters.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec-pose">Pose Stability</a>
+          <span>GNM Prediction offers stable tracking across diverse viewpoints.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec4">OpenXR Avatars</a>
+          <span>Convert GNM expressions to 68 OpenXR blendshapes to drive your favorite avatar.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec5">Is For Everyone</a>
+          <span>GNM Prediction is for everyone and works across diverse ethnicities, expressions, and ages.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec6">Try It</a>
+          <span>Get started with GNM Prediction with our Python quickstart guide, interactive Colab, and example scripts.</span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 1: Composable Pipeline & Interactive Modality Explorer
+         ===================================================================== -->
+    <section class="head-section" id="sec1" aria-labelledby="sec1-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec1-heading">
+          <span class="sec-title-num">01</span>
+          <span class="sec-title-name">Pipeline</span>
+        </h2>
+        <p class="sec-lead">
+          GNM Head Prediction combines four modular components that work together to give you the highest quality GNM parameters from images and video.
+        </p>
+      </div>
+
+      <div class="pred-pipeline-strip" aria-label="Pipeline stages">
+        <article class="pred-stage-card">
+          <span class="pred-stage-kicker">Stage 1 &middot; GLR</span>
+          <h3>Dense Facial Landmarks</h3>
+          <p>GLR predicts 729 dense facial and intraoral landmarks with per-landmark uncertainty.</p>
+        </article>
+        <article class="pred-stage-card">
+          <span class="pred-stage-kicker">Stage 2 &middot; GMR</span>
+          <h3>Feed-forward Initialization</h3>
+          <p>GMR predicts GNM identity, expression, and camera-space pose from images.</p>
+        </article>
+        <article class="pred-stage-card">
+          <span class="pred-stage-kicker">Stage 3 &middot; JAX Fitter</span>
+          <h3>Fitter</h3>
+          <p>Our JAX-based optimization pipeline refines the feed-forward GNM estimates with a shared video identity, collision penalties, and temporal smoothness constraints.</p>
+        </article>
+        <article class="pred-stage-card">
+          <span class="pred-stage-kicker">Stage 4 &middot; OpenXR</span>
+          <h3>GNM &rarr; OpenXR</h3>
+          <p>Maps GNM expressions and eye gaze directly to standard <code>XR_ANDROID_face_tracking</code> weights for real-time rigs.</p>
+        </article>
+      </div>
+
+      <div class="pred-explorer-card">
+        <div class="pred-controls-bar">
+          <div class="pred-pill-group" role="tablist" aria-label="Select video clip" id="sec1-clip-tabs">
+            <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-clip="expr_07">Video 1</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_17">Video 2</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_14">Video 3</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_08">Video 4</button>
+          </div>
+          <div class="pred-pill-group" role="tablist" aria-label="Select comparison modality" id="sec1-mod-tabs">
+            <button type="button" role="tab" aria-selected="true" class="pred-pill pred-pill--teal is-active" data-mod="full_mesh_overlay">Overlay</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-mod="landmarks_vit_large">Facial Landmarks</button>
+          </div>
+        </div>
+
+        <div class="pred-wipe-shell" id="sec1-wipe-shell" style="--wipe-pct: 50%;">
+          <video id="sec1-vid-left" class="pred-wipe-video" src="./assets/pipeline/expr_07_input.mp4" poster="./assets/posters/pipe_input_poster.jpg" loop muted playsinline preload="none"></video>
+          <video id="sec1-vid-right" class="pred-wipe-video pred-wipe-video--right" src="./assets/pipeline/expr_07_full_mesh_overlay.mp4" poster="./assets/posters/pipe_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+          <div class="pred-wipe-divider" aria-hidden="true">
+            <div class="pred-wipe-handle">&harr;</div>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec1-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+          <span class="pred-wipe-badge pred-wipe-badge--left">Input RGB</span>
+          <span class="pred-wipe-badge pred-wipe-badge--right" id="sec1-right-label">Overlay</span>
+        </div>
+
+        <div class="pred-triptych" id="sec1-triptych" hidden>
+          <div class="pred-triptych-tile">
+            <video id="sec1-tri-input" src="./assets/pipeline/expr_07_input.mp4" poster="./assets/posters/pipe_input_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Input RGB</span>
+          </div>
+          <div class="pred-triptych-tile">
+            <video id="sec1-tri-lmk" src="./assets/pipeline/expr_07_landmarks_vit_large.mp4" poster="./assets/posters/pipe_lmk_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">GLR 729 Landmarks</span>
+          </div>
+          <div class="pred-triptych-tile">
+            <video id="sec1-tri-mesh" src="./assets/pipeline/expr_07_full_mesh_overlay.mp4" poster="./assets/posters/pipe_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Fitted 3D GNM Head</span>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec1-tri-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+        </div>
+
+        <div class="pred-explorer-footer" id="sec1-footer">
+          <span id="sec1-wipe-tip">Tip: Drag the slider to switch between the input video and the selected modality.</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="pred-ctrl-btn" id="sec1-view-toggle">Switch to 3-Up View</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 2: Models — GLR (Edge XXS & ViT-Large) & GMR (Full Mesh)
+         ===================================================================== -->
+    <section class="head-section" id="sec2" aria-labelledby="sec2-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec2-heading">
+          <span class="sec-title-num">02</span>
+          <span class="sec-title-name">Models</span>
+        </h2>
+        <p class="sec-lead">
+          We release two dense facial landmark regressors (<strong>GLR <code>edge_xxs</code></strong> and <strong>GLR <code>vit_large</code></strong>)
+          alongside our feed-forward mesh regressor (<strong>GMR <code>vit_large</code></strong>), all exported as portable LiteRT / TFLite checkpoints.
+        </p>
+      </div>
+
+      <div class="pred-controls-bar">
+        <div class="pred-pill-group" role="tablist" aria-label="Select clip for model showcase" id="sec2-clip-tabs">
+          <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-clip="expr_07">Video 1</button>
+          <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_17">Video 2</button>
+          <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_14">Video 3</button>
+          <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_08">Video 4</button>
+        </div>
+        <button type="button" class="pred-ctrl-btn" id="sec2-play-toggle">Pause All 3</button>
+      </div>
+
+      <div class="pred-tier-grid">
+        <article class="pred-tier-card">
+          <div class="pred-tier-head">
+            <h3 class="pred-tier-title">GLR &middot; Edge XXS</h3>
+          </div>
+          <div class="pred-tier-video-wrap">
+            <video id="sec2-vid-edge" src="./assets/models/expr_07_landmarks_edge_xxs.mp4" poster="./assets/posters/model_edge_poster.jpg" loop muted playsinline preload="none"></video>
+          </div>
+          <div class="pred-tier-body">
+            <p class="pred-tier-desc">
+              Lightweight landmark detector predicting 729 dense facial landmarks. We recommend using it for low-compute inference.
+            </p>
+          </div>
+        </article>
+
+        <article class="pred-tier-card">
+          <div class="pred-tier-head">
+            <h3 class="pred-tier-title">GLR &middot; ViT-Large</h3>
+          </div>
+          <div class="pred-tier-video-wrap">
+            <video id="sec2-vid-vit" src="./assets/pipeline/expr_07_landmarks_vit_large.mp4" poster="./assets/posters/pipe_lmk_poster.jpg" loop muted playsinline preload="none"></video>
+          </div>
+          <div class="pred-tier-body">
+            <p class="pred-tier-desc">
+              Our ViT-Large-based dense landmark predictor that predicts accurate landmarks and handles diverse scenarios. We recommend using this model for most use cases.
+            </p>
+          </div>
+        </article>
+
+        <article class="pred-tier-card">
+          <div class="pred-tier-head">
+            <h3 class="pred-tier-title">GMR &middot; ViT-Large</h3>
+          </div>
+          <div class="pred-tier-video-wrap">
+            <video id="sec2-vid-gmr" src="./assets/models/expr_07_gmr.mp4" poster="./assets/posters/model_gmr_poster.jpg" loop muted playsinline preload="none"></video>
+          </div>
+          <div class="pred-tier-body">
+            <p class="pred-tier-desc">
+              Single-pass feed-forward GNM mesh regressor maps a single cropped RGB image directly to GNM Head identity, expression, and camera-space pose. We recommend using GMR outputs as an initialization to our fitter.
+            </p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 3: Multi-Stage 3D Fitting
+         ===================================================================== -->
+    <section class="head-section" id="sec3" aria-labelledby="sec3-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec3-heading">
+          <span class="sec-title-num">03</span>
+          <span class="sec-title-name">Multi-Stage Fitting</span>
+        </h2>
+        <p class="sec-lead">
+          Our composable JAX fitter refines single-frame feed-forward GMR predictions using GLR's dense facial landmarks.
+          Drag the divider below to compare <strong>Single-Frame Feed-Forward GMR</strong> against the <strong>Multi-Stage JAX Fit</strong>. Our fitter improves all aspects of GMR, including capturing micro-expressions and improving temporal stability.
+        </p>
+      </div>
+
+      <div class="pred-explorer-card">
+        <div class="pred-controls-bar">
+          <div class="pred-pill-group" role="tablist" aria-label="Select clip for fitting comparison" id="sec3-clip-tabs">
+            <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-clip="expr_07">Video 1</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_17">Video 2</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_14">Video 3</button>
+            <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_08">Video 4</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="pred-ctrl-btn" id="sec3-view-toggle">Switch to Side-by-Side</button>
+          </div>
+        </div>
+
+        <div class="pred-wipe-shell" id="sec3-wipe-shell" style="--wipe-pct: 50%;">
+          <video id="sec3-vid-left" class="pred-wipe-video" src="./assets/models/expr_07_gmr.mp4" poster="./assets/posters/model_gmr_poster.jpg" loop muted playsinline preload="none"></video>
+          <video id="sec3-vid-right" class="pred-wipe-video pred-wipe-video--right" src="./assets/pipeline/expr_07_full_mesh_overlay.mp4" poster="./assets/posters/pipe_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+          <div class="pred-wipe-divider" aria-hidden="true">
+            <div class="pred-wipe-handle">&harr;</div>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec3-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+          <span class="pred-wipe-badge pred-wipe-badge--left">Single-Frame Feed-Forward GMR</span>
+          <span class="pred-wipe-badge pred-wipe-badge--right">Multi-Stage JAX Fit</span>
+        </div>
+
+        <div class="pred-duet" id="sec3-duet" hidden>
+          <div class="pred-triptych-tile">
+            <video id="sec3-duet-gmr" src="./assets/models/expr_07_gmr.mp4" poster="./assets/posters/model_gmr_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Single-Frame Feed-Forward GMR</span>
+          </div>
+          <div class="pred-triptych-tile">
+            <video id="sec3-duet-fit" src="./assets/pipeline/expr_07_full_mesh_overlay.mp4" poster="./assets/posters/pipe_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Multi-Stage JAX Fit</span>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec3-duet-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+        </div>
+
+        <div class="pred-explorer-footer" id="sec3-footer">
+          <span>Tip: Drag the slider to compare the output of feed-forward regression with our fitter.</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 4: Pose Stability
+         ===================================================================== -->
+    <section class="head-section" id="sec-pose" aria-labelledby="sec-pose-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec-pose-heading">
+          <span class="sec-title-num">04</span>
+          <span class="sec-title-name">Pose Stability</span>
+        </h2>
+        <p class="sec-lead">
+          GNM Prediction offers stable tracking across diverse viewpoints.
+        </p>
+      </div>
+
+      <div class="pred-explorer-card">
+        <div class="pred-controls-bar">
+          <div class="pred-pill-group" role="tablist" aria-label="Pose stability video" id="sec-pose-clip-tabs">
+            <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-clip="pose_01_yaw90_pitch60">Video 1</button>
+          </div>
+        </div>
+
+        <div class="pred-wipe-shell" id="sec-pose-wipe-shell" style="--wipe-pct: 50%;">
+          <video id="sec-pose-vid-left" class="pred-wipe-video" src="./assets/pose/pose_01_yaw90_pitch60_input.mp4" poster="./assets/posters/pose_input_poster.jpg" loop muted playsinline preload="none"></video>
+          <video id="sec-pose-vid-right" class="pred-wipe-video pred-wipe-video--right" src="./assets/pose/pose_01_yaw90_pitch60_full_mesh_overlay.mp4" poster="./assets/posters/pose_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+          <div class="pred-wipe-divider" aria-hidden="true">
+            <div class="pred-wipe-handle">&harr;</div>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec-pose-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+          <span class="pred-wipe-badge pred-wipe-badge--left">Input RGB</span>
+          <span class="pred-wipe-badge pred-wipe-badge--right">Full Mesh Overlay</span>
+        </div>
+
+        <div class="pred-duet" id="sec-pose-duet" hidden>
+          <div class="pred-triptych-tile">
+            <video id="sec-pose-duet-left" src="./assets/pose/pose_01_yaw90_pitch60_input.mp4" poster="./assets/posters/pose_input_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Input RGB</span>
+          </div>
+          <div class="pred-triptych-tile">
+            <video id="sec-pose-duet-right" src="./assets/pose/pose_01_yaw90_pitch60_full_mesh_overlay.mp4" poster="./assets/posters/pose_mesh_poster.jpg" loop muted playsinline preload="none"></video>
+            <span class="pred-tile-tag">Full Mesh Overlay</span>
+          </div>
+          <button type="button" class="pred-video-play-btn" id="sec-pose-duet-play-toggle" aria-label="Pause video" title="Pause">
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.54.84l10.2-6.5a1 1 0 0 0 0-1.68l-10.2-6.5A1 1 0 0 0 8 5.5Z" /></svg>
+          </button>
+        </div>
+
+        <div class="pred-explorer-footer pred-explorer-footer--end">
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="pred-ctrl-btn" id="sec-pose-view-toggle">Switch to Side-by-Side</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 5: OpenXR Avatars & Retargeting
+         ===================================================================== -->
+    <section class="head-section" id="sec4" aria-labelledby="sec4-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec4-heading">
+          <span class="sec-title-num">05</span>
+          <span class="sec-title-name">OpenXR Avatars</span>
+        </h2>
+        <p class="sec-lead">
+          We provide a GNM &rarr; OpenXR mapper that converts the outputs of our fitter directly to 68 standard OpenXR facial blendshapes along with head pose and eye gaze.
+        </p>
+      </div>
+
+      <figure class="pred-openxr-banner" aria-label="Mapping GNM to OpenXR overview video">
+        <div class="pred-openxr-banner-stage">
+          <video
+            id="sec4-openxr-overview"
+            src="./assets/openxr/openxr_conversion_preview.mp4"
+            poster="./assets/posters/openxr_banner_poster.jpg"
+            loop
+            muted
+            playsinline
+            controls
+            preload="none"
+          ></video>
+        </div>
+      </figure>
+
+      <div class="pred-avatar-shell">
+        <div class="pred-avatar-controls">
+          <div class="pred-control-block">
+            <span class="pred-control-label">Performance</span>
+            <div class="pred-pill-group" role="tablist" aria-label="Select performance for avatar driving" id="sec4-clip-tabs">
+              <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-clip="expr_07">Video 1</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_17">Video 2</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_14">Video 3</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-clip="expr_08">Video 4</button>
+            </div>
+          </div>
+
+          <div class="pred-control-block">
+            <span class="pred-control-label">Avatar</span>
+            <div class="pred-pill-group" role="tablist" aria-label="Select OpenXR avatar" id="sec4-avatar-tabs">
+              <button type="button" role="tab" aria-selected="true" class="pred-pill pred-pill--teal is-active" data-avatar="1">Avatar 1</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-avatar="2">Avatar 2</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-avatar="3">Avatar 3</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-avatar="4">Avatar 4</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pred-avatar-stage">
+          <video
+            id="sec4-avatar-video"
+            src="./assets/avatars/expr_07_avatar1.mp4"
+            poster="./assets/posters/avatar_default_poster.jpg"
+            loop
+            muted
+            playsinline
+            controls
+            preload="none"
+          ></video>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 6: GNM Prediction is for everyone
+         ===================================================================== -->
+    <section class="head-section" id="sec5" aria-labelledby="sec5-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec5-heading">
+          <span class="sec-title-num">06</span>
+          <span class="sec-title-name">GNM Prediction is for everyone</span>
+        </h2>
+        <p class="sec-lead">
+          Built to generalize across diverse ages, ethnicities, facial geometries, lighting conditions, and expressive performances,
+          GNM Prediction provides consistent 3D reconstruction for everyone and every scenario.
+        </p>
+      </div>
+
+      <article class="pred-everyone-card">
+        <div class="pred-everyone-stage">
+          <video
+            id="sec5-everyone-video"
+            src="./assets/teaser/gnm_prediction_teaser.mp4"
+            poster="./assets/posters/teaser_196_poster.jpg"
+            loop
+            muted
+            playsinline
+            controls
+            preload="none"
+          ></video>
+        </div>
+      </article>
+
+      <div class="pred-ood-shell" id="sec5-ood-shell">
+        <div class="pred-ood-head">
+          <div>
+            <h3>Out-of-Domain Generalization</h3>
+            <p>GNM Prediction also reasonably generalizes to humanoid faces, including sculpted busts and digital characters.</p>
+          </div>
+          <div class="pred-ood-controls">
+            <div class="pred-pill-group" role="tablist" aria-label="Filter portrait domain" id="sec5-ood-cat-tabs">
+              <button type="button" role="tab" aria-selected="true" class="pred-pill is-active" data-cat="all">All (12)</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-cat="sculpture">Bust</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-cat="cartoon2d">Comic</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill" data-cat="cartoon3d">3D Characters</button>
+            </div>
+            <div class="pred-pill-group" role="tablist" aria-label="Select OOD visualization modality" id="sec5-ood-mod-tabs">
+              <button type="button" role="tab" aria-selected="true" class="pred-pill pred-pill--teal is-active" data-mod="fit">GNM Fit</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-mod="landmarks">Dense Landmarks</button>
+              <button type="button" role="tab" aria-selected="false" class="pred-pill pred-pill--teal" data-mod="input">Input Image</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pred-ood-grid" id="sec5-ood-grid">
+          <article class="pred-ood-card" data-id="sculpture_bust_008" data-cat="sculpture" data-title="Bronze Bust" tabindex="0" role="button" aria-label="Toggle visualization for Bronze Bust">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/sculpture_bust_008_fit.jpg" alt="Bronze Bust (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="sculpture_bust_007" data-cat="sculpture" data-title="Terracotta Bust" tabindex="0" role="button" aria-label="Toggle visualization for Terracotta Bust">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/sculpture_bust_007_fit.jpg" alt="Terracotta Bust (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="sculpture_bust_002" data-cat="sculpture" data-title="Neoclassical Bust" tabindex="0" role="button" aria-label="Toggle visualization for Neoclassical Bust">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/sculpture_bust_002_fit.jpg" alt="Neoclassical Bust (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="sculpture_bust_005" data-cat="sculpture" data-title="Baroque Bust" tabindex="0" role="button" aria-label="Toggle visualization for Baroque Bust">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/sculpture_bust_005_fit.jpg" alt="Baroque Bust (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+
+          <article class="pred-ood-card" data-id="cartoon_2d_003" data-cat="cartoon2d" data-title="Illustrated Smile" tabindex="0" role="button" aria-label="Toggle visualization for Illustrated Smile">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_2d_003_fit.jpg" alt="Illustrated Smile (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_2d_004" data-cat="cartoon2d" data-title="Comic Half-Smirk" tabindex="0" role="button" aria-label="Toggle visualization for Comic Half-Smirk">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_2d_004_fit.jpg" alt="Comic Half-Smirk (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_2d_006" data-cat="cartoon2d" data-title="Storybook Smile" tabindex="0" role="button" aria-label="Toggle visualization for Storybook Smile">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_2d_006_fit.jpg" alt="Storybook Smile (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_2d_009" data-cat="cartoon2d" data-title="Hand-Drawn Scowl" tabindex="0" role="button" aria-label="Toggle visualization for Hand-Drawn Scowl">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_2d_009_fit.jpg" alt="Hand-Drawn Scowl (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+
+          <article class="pred-ood-card" data-id="cartoon_3d_002" data-cat="cartoon3d" data-title="3D Glasses Laugh" tabindex="0" role="button" aria-label="Toggle visualization for 3D Glasses Laugh">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_3d_002_fit.jpg" alt="3D Glasses Laugh (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_3d_006" data-cat="cartoon3d" data-title="Caricature Frown" tabindex="0" role="button" aria-label="Toggle visualization for Caricature Frown">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_3d_006_fit.jpg" alt="Caricature Frown (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_3d_014" data-cat="cartoon3d" data-title="3D Fearful Look" tabindex="0" role="button" aria-label="Toggle visualization for 3D Fearful Look">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_3d_014_fit.jpg" alt="3D Fearful Look (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+          <article class="pred-ood-card" data-id="cartoon_3d_022" data-cat="cartoon3d" data-title="Claymation Smile" tabindex="0" role="button" aria-label="Toggle visualization for Claymation Smile">
+            <div class="pred-ood-img-wrap"><img src="./assets/ood/cartoon_3d_022_fit.jpg" alt="Claymation Smile (GNM Fit)" loading="lazy"><span class="pred-ood-mode">GNM Fit</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 7: Try It — Colab Walkthrough & Quick Start
+         ===================================================================== -->
+    <section class="head-section" id="sec6" aria-labelledby="sec6-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec6-heading">
+          <span class="sec-title-num">07</span>
+          <span class="sec-title-name">Try GNM Prediction now!</span>
+        </h2>
+        <p class="sec-lead">
+          Our repository includes examples to run dense facial landmark detection with GLR, feed-forward GMR, multi-stage JAX fitting, OpenXR conversion, and visualization helpers. GNM Prediction runs completely locally. Try this in your own Python 3.12+ environment, or run it on Google Colab.
+        </p>
+      </div>
+
+      <div class="pred-try-grid">
+        <article class="pred-colab-card">
+          <div class="pred-colab-stage">
+            <video
+              id="sec6-colab-video"
+              src="./assets/colab/gnm_colab_walkthrough.mp4"
+              poster="./assets/posters/colab_poster.jpg"
+              loop
+              muted
+              playsinline
+              controls
+              preload="none"
+            ></video>
+          </div>
+          <div class="pred-colab-meta">
+            <h3>Colab Walkthrough</h3>
+          </div>
+        </article>
+
+        <article class="pred-code-card">
+          <div class="pred-code-head">
+            <h3>Quick Start</h3>
+            <button type="button" class="citation-copy-btn" id="copy-quickstart-btn">Copy</button>
+          </div>
+          <pre class="pred-code-pre"><code id="quickstart-code"># 1. Clone and install GNM Prediction (+ Mitsuba studio renderer)
+# Requires Python 3.12+ (and ffmpeg on PATH for video examples)
+git clone https://github.com/google/GNM.git
+cd GNM && pip install -e ".[predict,mitsuba]"
+
+# 2. Run 729-landmark tracking, feed-forward GMR, or full 3D fit
+python gnm/prediction/examples/run_landmarks_on_image.py --output=landmarks.png
+python gnm/prediction/examples/run_gmr_on_image.py --output=gmr.png
+python gnm/prediction/examples/fit_gnm_to_video.py --output=fit.mp4</code></pre>
+          <div class="pred-try-actions">
+            <a
+              class="btn btn-primary"
+              href="https://colab.research.google.com/github/google/GNM/blob/main/gnm/prediction/demos/gnm_prediction_demo.ipynb"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>Open in Colab</span>
+            </a>
+          </div>
+          <div class="pred-weights-block" aria-label="Model weights on Hugging Face and Kaggle">
+            <div class="pred-weights-head">
+              <span class="pred-weights-label">Model Weights (v4)</span>
+              <div class="pred-pill-group pred-pill-group--sm" role="tablist" aria-label="Select weights host" id="quickstart-weights-host-tabs">
+                <button type="button" class="pred-pill is-active" role="tab" aria-selected="true" data-host="hf">Hugging Face</button>
+                <button type="button" class="pred-pill pred-pill--teal" role="tab" aria-selected="false" data-host="kaggle">Kaggle</button>
+              </div>
+            </div>
+            <div class="pred-weights-links" id="quickstart-weights-links">
+              <a
+                class="btn btn-secondary pred-weight-btn"
+                href="https://huggingface.co/google/gnm-v4"
+                data-hf="https://huggingface.co/google/gnm-v4"
+                data-kaggle="https://www.kaggle.com/models/google/gnm-v4"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>GNM v4</span>
+              </a>
+              <a
+                class="btn btn-secondary pred-weight-btn"
+                href="https://huggingface.co/google/glr-v4"
+                data-hf="https://huggingface.co/google/glr-v4"
+                data-kaggle="https://www.kaggle.com/models/google/glr-v4"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>GLR v4</span>
+              </a>
+              <a
+                class="btn btn-secondary pred-weight-btn"
+                href="https://huggingface.co/google/gmr-v4"
+                data-hf="https://huggingface.co/google/gmr-v4"
+                data-kaggle="https://www.kaggle.com/models/google/gmr-v4"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>GMR v4</span>
+              </a>
+              <a
+                class="btn btn-secondary pred-weight-btn"
+                href="https://huggingface.co/google/gnm-expression-mapper-v4"
+                data-hf="https://huggingface.co/google/gnm-expression-mapper-v4"
+                data-kaggle="https://www.kaggle.com/models/google/gnm-expression-mapper-v4"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>OpenXR Mapper v4</span>
+              </a>
+            </div>
+            <p class="pred-weights-note" id="quickstart-weights-note">
+              Downloaded automatically on first use via Hugging Face.
+            </p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Technical Report Notice (Replaces Citation Block) -->
+    <section class="report-coming-card" aria-labelledby="report-heading">
+      <div class="report-coming-body">
+        <div class="report-coming-head">
+          <h2 class="report-coming-title" id="report-heading">Technical Report</h2>
+          <span class="report-coming-badge">Coming Soon</span>
+        </div>
+        <p class="report-coming-text">
+          A dedicated technical report detailing GNM Prediction (GLR, GMR, the multi-stage JAX fitter, and OpenXR expression mapping) is coming soon.
+          Full BibTeX citation details will be posted here and in the GitHub repository upon publication.
+        </p>
+      </div>
+      <a
+        class="btn btn-secondary"
+        href="https://github.com/google/GNM"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <span>Follow Updates on GitHub</span>
+      </a>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-brand">
+        <span class="nav-brand-dot" aria-hidden="true"></span>
+        <span>GNM Head Prediction &middot; Part of the GNM Ecosystem</span>
+      </div>
+      <div class="footer-links">
+        <a href="../index.html#perception-stack">&larr; GNM Ecosystem</a>
+        <a href="https://github.com/google/GNM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span>Apache 2.0</span>
+      </div>
+    </div>
+    <p class="site-footer-note">
+      All images displayed here were generated with Nano Banana 3, and all videos with Gemini Omni.
+    </p>
+  </footer>
+
+  <script src="../script.js"></script>
+  <script src="./prediction.js"></script>
+</body>
+</html>

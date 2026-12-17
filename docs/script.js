@@ -194,53 +194,93 @@
   });
 
   /* ------------------------------------------------------------------------
-     4. Quick-Start Install Tabs & Copy Button
+     4. Quick-Start Install Categories, Sub-Options & Copy Button
      ------------------------------------------------------------------------ */
-  const INSTALL_SNIPPETS = {
-    core: [
-      '# Clone the repository',
-      'git clone https://github.com/google/gnm.git',
-      'cd gnm',
-      '',
-      '# Install core package (NumPy + TensorFlow)',
-      'pip install -e .',
-    ],
-    jax: [
-      '# Clone the repository',
-      'git clone https://github.com/google/gnm.git',
-      'cd gnm',
-      '',
-      '# Install with JAX backend support',
-      'pip install -e ".[jax]"',
-    ],
-    pytorch: [
-      '# Clone the repository',
-      'git clone https://github.com/google/gnm.git',
-      'cd gnm',
-      '',
-      '# Install with PyTorch backend support',
-      'pip install -e ".[pytorch]"',
-    ],
-    all: [
-      '# Clone the repository',
-      'git clone https://github.com/google/gnm.git',
-      'cd gnm',
-      '',
-      '# Install all supported backends and dev tools',
-      'pip install -e ".[all,dev]"',
-    ],
+  const INSTALL_CATALOG = {
+    full: {
+      suboptions: [],
+      lines: [
+        '# Clone the repository',
+        'git clone https://github.com/google/gnm.git',
+        'cd gnm',
+        '',
+        '# Install the full GNM Ecosystem',
+        'pip install -e ".[all]"',
+      ],
+    },
+    models: {
+      suboptions: [
+        {
+          id: 'tensorflow',
+          label: 'TensorFlow',
+          lines: [
+            '# Clone the repository',
+            'git clone https://github.com/google/gnm.git',
+            'cd gnm',
+            '',
+            '# Install Human Models with TensorFlow backend',
+            'pip install -e .',
+          ],
+        },
+        {
+          id: 'jax',
+          label: 'JAX',
+          lines: [
+            '# Clone the repository',
+            'git clone https://github.com/google/gnm.git',
+            'cd gnm',
+            '',
+            '# Install Human Models with JAX backend',
+            'pip install -e ".[jax]"',
+          ],
+        },
+        {
+          id: 'pytorch',
+          label: 'PyTorch',
+          lines: [
+            '# Clone the repository',
+            'git clone https://github.com/google/gnm.git',
+            'cd gnm',
+            '',
+            '# Install Human Models with PyTorch backend',
+            'pip install -e ".[pytorch]"',
+          ],
+        },
+      ],
+    },
+    prediction: {
+      suboptions: [
+        {
+          id: 'jax',
+          label: 'JAX',
+          lines: [
+            '# Clone the repository',
+            'git clone https://github.com/google/gnm.git',
+            'cd gnm',
+            '',
+            '# Install GNM Prediction (JAX)',
+            'pip install -e ".[predict-all]"',
+          ],
+        },
+      ],
+    },
   };
 
   const qsCodeEl = document.getElementById('quickstart-code');
-  const qsTabs = Array.from(document.querySelectorAll('[data-qs-tab]'));
+  const qsCatTabs = Array.from(document.querySelectorAll('[data-qs-cat]'));
+  const qsSubheadEl = document.getElementById('quickstart-subhead');
+  const qsSubtabsEl = document.getElementById('quickstart-subtabs');
   const qsCopyBtn = document.getElementById('qs-copy-btn');
 
-  let activeSnippetKey = 'core';
+  let activeCatKey = 'full';
+  let activeSubByCat = {
+    models: 'tensorflow',
+    prediction: 'jax',
+  };
+  let activeLines = INSTALL_CATALOG.full.lines;
 
-  function renderSnippet(key) {
-    if (!qsCodeEl || !INSTALL_SNIPPETS[key]) return;
-    activeSnippetKey = key;
-    const lines = INSTALL_SNIPPETS[key];
+  function renderCodeLines(lines) {
+    activeLines = lines;
     qsCodeEl.innerHTML = lines
       .map((line) => {
         if (!line) return '';
@@ -250,25 +290,62 @@
         return '<span class="cmd-prompt">$ </span>' + line;
       })
       .join('\n');
+  }
 
-    qsTabs.forEach((btn) => {
-      const isCurrent = btn.dataset.qsTab === key;
+  function renderCategory(catKey) {
+    const category = INSTALL_CATALOG[catKey];
+    if (!qsCodeEl || !category) return;
+    activeCatKey = catKey;
+
+    qsCatTabs.forEach((btn) => {
+      const isCurrent = btn.dataset.qsCat === catKey;
       btn.classList.toggle('is-active', isCurrent);
       btn.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
     });
+
+    const subs = category.suboptions || [];
+    if (!subs.length) {
+      if (qsSubheadEl) qsSubheadEl.hidden = true;
+      if (qsSubtabsEl) qsSubtabsEl.innerHTML = '';
+      renderCodeLines(category.lines);
+      return;
+    }
+
+    const chosenId = activeSubByCat[catKey] || subs[0].id;
+    const chosenSub = subs.find((s) => s.id === chosenId) || subs[0];
+    activeSubByCat[catKey] = chosenSub.id;
+
+    if (qsSubheadEl) qsSubheadEl.hidden = false;
+    if (qsSubtabsEl) {
+      qsSubtabsEl.innerHTML = '';
+      subs.forEach((sub) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'qs-subtab' + (sub.id === chosenSub.id ? ' is-active' : '');
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', sub.id === chosenSub.id ? 'true' : 'false');
+        btn.dataset.qsSub = sub.id;
+        btn.textContent = sub.label;
+        btn.addEventListener('click', () => {
+          activeSubByCat[catKey] = sub.id;
+          renderCategory(catKey);
+        });
+        qsSubtabsEl.appendChild(btn);
+      });
+    }
+    renderCodeLines(chosenSub.lines);
   }
 
-  if (qsTabs.length > 0 && qsCodeEl) {
-    qsTabs.forEach((btn) => {
-      btn.addEventListener('click', () => renderSnippet(btn.dataset.qsTab));
+  if (qsCatTabs.length > 0 && qsCodeEl) {
+    qsCatTabs.forEach((btn) => {
+      btn.addEventListener('click', () => renderCategory(btn.dataset.qsCat));
     });
-    renderSnippet('core');
+    renderCategory('full');
   }
 
   if (qsCopyBtn) {
     qsCopyBtn.addEventListener('click', () => {
-      const lines = INSTALL_SNIPPETS[activeSnippetKey] || [];
-      const plainCommands = lines.filter((l) => l && !l.startsWith('#')).join('\n');
+      const plainCommands = (activeLines || []).filter((l) => l && !l.startsWith('#')).join('\n');
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard
           .writeText(plainCommands)
