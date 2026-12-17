@@ -33,6 +33,7 @@ with tools for visualization and semantic sampling of parameters.
 
 ```text
 gnm/shape/
+├── conversion/             # PCA <-> OpenXR expression conversion utilities
 ├── data/                   # GNM model assets and versions
 │   ├── landmarks/          # Sparse landmark definitions (.txt)
 │   ├── semantic_sampler/   # Pre-trained .npz semantic sampling models
@@ -43,15 +44,22 @@ gnm/shape/
 ├── oss_data_loaders/       # Remote CDN model download and caching utilities
 ├── visualization/          # Rendering and camera projection utilities
 ├── gnm_base.py             # Base GNM class definitions
+├── gnm_common.py           # Shared backend-agnostic array and kinematics helpers
 ├── gnm_data_loader.py      # Dynamic model loaders and checkers
 ├── gnm_data_schema.py      # Input/output data validation schemas
+├── gnm_factory_mixins.py   # Shared factory method mixins for GNM classes
 ├── gnm_jax.py              # JAX implementation of GNM
 ├── gnm_jupyter_viewer.py   # Interactive Jupyter 3D mesh viewer
 ├── gnm_landmarks.py        # Sparse landmark utilities
 ├── gnm_numpy.py            # NumPy implementation of GNM (primary)
 ├── gnm_pytorch.py          # PyTorch implementation of GNM
+├── gnm_shape_specs.py      # Shape version, variant, and remote source enums
+├── gnm_shape_specs_utils.py # Helpers for resolving shape version specifications
 ├── gnm_tensorflow.py       # TensorFlow implementation of GNM
+├── gnm_typing.py           # Shared array and type annotations
 ├── gnm_udim.py             # UDIM tile definitions and region mappings
+├── gnm_utils.py            # General shape model utility helpers
+├── gnm_xnp.py              # Generic etils.enp-backed GNM implementation
 └── semantic_sampler.py     # Semantic parameter sampling (identities/expressions)
 ```
 
@@ -86,6 +94,18 @@ cd gnm
     pip install -e ".[pytorch]"
     ```
 
+*   **With Mitsuba rendering support:**
+
+    ```bash
+    pip install -e ".[mitsuba]"
+    ```
+
+*   **All GNM Shape backends and Mitsuba:**
+
+    ```bash
+    pip install -e ".[shape-all]"
+    ```
+
 *   **All supported frameworks and development tools:**
 
     ```bash
@@ -102,13 +122,12 @@ Kaggle Models) and cached locally (in `~/.cache/gnm/models/` by default).
 
 ```python
 from gnm.shape import gnm_numpy
-from gnm.shape import semantic_sampler
 import numpy as np
 import trimesh # For visualization
 
 # Load the GNM head model (automatically downloads from CDN on first run).
 gnm = gnm_numpy.GNM.from_remote(
-    version=gnm_numpy.GNMMajorVersion.V3,
+    version=gnm_numpy.GNMMajorVersion.V4,
     variant=gnm_numpy.GNMVariant.HEAD,
 )
 
@@ -164,6 +183,8 @@ Generate meaningful identity and expression parameters using the
 
 ### Expression Sampling
 ```python
+from gnm.shape import semantic_sampler
+
 expr_sampler = semantic_sampler.ExpressionSampler()
 
 # Available expression labels.
@@ -215,8 +236,10 @@ Check out the interactive [XR Blocks GNM Head Demo](https://xrblocks.github.io/d
 ## Model Parameters
 
 The GNM model is controlled by two primary sets of coefficients that determine
-the identity and expression of the generated face. The following dimensions are
-relevant for the GNM v3.x.
+the identity and expression of the generated face. The following dimensions
+apply to GNM Head v3.x and v4.x (the full head identity and expression bases are
+unchanged between v3.0 and v4.0; `GNMVariant.OPENXR_HEAD` is also available for
+v3 and v4).
 
 ### Identity Parameters
 
@@ -310,7 +333,7 @@ disc of its exterior, as tiles 1002 and 1003 show.
 
 ```python
 gnm = gnm_numpy.GNM.from_remote(
-    version=gnm_numpy.GNMMajorVersion.V3,
+    version=gnm_numpy.GNMMajorVersion.V4,
     variant=gnm_numpy.GNMVariant.HEAD,
 )
 
@@ -335,8 +358,7 @@ The tiles are named by the `gnm_udim.UdimTile` enum (`UdimTile.SKIN`,
 `UdimTile.LEFT_EYE_INTERIOR`, ...; an `IntEnum`, so each compares equal to its
 tile number) and the region of each is exposed as
 `gnm_udim.UDIM_TILE_REGIONS` (from `gnm.shape.gnm_udim`). Variants that do not
-define a region simply omit its tile: `GNMVariant.HAND` has only skin, and so
-only tile 1001.
+define a region simply omit its tile.
 
 ### Per-region coordinates (legacy)
 
@@ -386,7 +408,7 @@ To learn more about the technical details including the formal model definition,
 
 ## Citation
 
-```bash
+```bibtex
 @article{ploumpis2026gnmhead,
   title={GNM Head: A Generative aNthropometric Model of the human head},
   author={Ploumpis, S. and Bednarik, J. and Zoss, G. and Guseinov, R. and Prasso, L. and Chandran, P. and Boyne, O. and Choutas, V. and Bolkart, T. and Wang, D. and Chai, M. and Qiu, D. and Winberg, S. and Rainer, G. and Bridgeman, L. and Helminger, L. and Collins, E. and Vicini, D. and Riviere, J. and Boetzel, Y. and Koumis, A. and Moschoglou, S. and Busch, J. and Herrera, C. and Still, J. and Ysebert, S. and Lincoln, P. and Escolano, S. O. and Rhemann, C. and Wood, E. and Beeler, T. and Zafeiriou, S.},

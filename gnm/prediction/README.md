@@ -71,7 +71,8 @@ The pipeline runs in four stages:
 
 `from_remote(...)` downloads released checkpoints on first use and caches them
 in `~/.cache/gnm/prediction/`. Override that path with the `cache_dir` argument,
-`GNM_PREDICTION_CACHE_DIR`, or `GNM_CACHE_DIR` (for a shared root).
+`GNM_PREDICTION_CACHE_DIR`, `GNM_CACHE_DIR` (for a shared root), or
+`XDG_CACHE_HOME`.
 
 | Model | Preset | Target Shape | Input ROI | Format | Size | Default Signature | Output |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- | :--- |
@@ -109,12 +110,6 @@ for additional environment options.
    pip install -e ".[predict-all]"
    ```
 
-3. Install GNM Prediction with all dependencies:
-
-   ```bash
-   pip install -e ".[predict-all]"
-   ```
-
 ### Runtime Prerequisites (LLVM and `ffmpeg`)
 
 GNM Prediction uses Mitsuba for 3D mesh and avatar rendering
@@ -135,16 +130,17 @@ NVIDIA CUDA GPU):
   export DRJIT_LIBLLVM_PATH="$(brew --prefix llvm)/lib/libLLVM.dylib"
   ```
 
-* **Windows:** The PyPI `drjit`/`mitsuba` wheels do not bundle `LLVM-C.dll`, and
-  `conda-forge` packages it under a versioned name such as `libllvm19`. Install
-  LLVM either via `mamba`/`conda`:
+* **Windows:** The PyPI `drjit`/`mitsuba` wheels do not bundle `LLVM-C.dll`.
+  Install `libllvm-c19` via `mamba`/`conda` (`conda-forge` packages `LLVM-C.dll`
+  in `libllvm-c19`, not `libllvm19`, and places it on `PATH` by default):
 
   ```powershell
-  mamba install -n gnm -c conda-forge libllvm19
-  $env:DRJIT_LIBLLVM_PATH = "<env_path>\Library\bin\LLVM-C.dll"
+  mamba install -n gnm -c conda-forge libllvm-c19
   ```
 
-  or via the official Windows LLVM installer
+  If needed, set
+  `$env:DRJIT_LIBLLVM_PATH = "<env_path>\Library\bin\LLVM-C.dll"`.
+  Alternatively, use the official Windows LLVM installer
   (`winget install -e --id LLVM.LLVM`) and set
   `$env:DRJIT_LIBLLVM_PATH = "C:\Program Files\LLVM\bin\LLVM-C.dll"`.
 * **Video I/O:** The video examples use `mediapy`, which requires `ffmpeg` on
@@ -416,9 +412,11 @@ gnm/prediction/
 │   ├── losses/                 # Reprojection, prior, temporal, and collision terms
 │   ├── metrics/                # Optimization diagnostics
 │   ├── processors/             # Pipeline stages (image I/O, boxes, landmarks, GMR)
+│   ├── sample_data/            # Bundled synthetic sample images and videos
 │   ├── scenarios/              # Scenario definitions, builder, and stage presets
 │   └── visualization/          # 2D landmark overlays and mesh rendering with Mitsuba
 ├── models/                     # Model catalog and checkpoint loaders
+│   └── cards/                  # Model cards for released checkpoints (.md)
 ├── predictors/                 # Standalone inference APIs
 │   ├── backends/               # TFLite inference runner
 │   ├── core/                   # ROIs, rectangles, cameras, and sliding windows

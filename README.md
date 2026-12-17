@@ -16,10 +16,9 @@ introduces a state-of-the-art family of parametric statistical human models and
 its associated perception stack.
 
 Our roadmap includes releasing a comprehensive suite of statistical models
-complemented by perception and analysis technology. To facilitate early
-community research and open development, we are beginning our open-source
-release with **GNM Head**, our high-fidelity statistical 3D model of the human
-head.
+complemented by perception and analysis technology. Our open-source release
+currently includes **GNM Head**, our high-fidelity statistical 3D model of the
+human head, and **GNM Prediction**, our monocular inference and fitting suite.
 
 The ecosystem is released under the Apache 2.0 permissive license suitable for
 both non-commercial and commercial applications.
@@ -46,6 +45,8 @@ gnm/
 │   ├── prediction/         # GNM Prediction inference and optimization suite
 │   └── shape/              # GNM Shape parametric 3D human model library
 ├── assets/readme/          # Ecosystem documentation assets
+├── docs/                   # Project website (GitHub Pages)
+├── conftest.py             # Pytest configuration for parsing absl flags
 ├── CONTRIBUTING.md         # Contribution guidelines
 ├── LICENSE                 # Apache 2.0 license
 ├── pyproject.toml          # Root package build & optional dependency configuration
@@ -85,16 +86,18 @@ NVIDIA CUDA GPU):
     export DRJIT_LIBLLVM_PATH="$(brew --prefix llvm)/lib/libLLVM.dylib"
     ```
 
-*   **Windows:** The PyPI `drjit`/`mitsuba` wheels do not bundle `LLVM-C.dll`,
-    and `conda-forge` packages it under a versioned name such as `libllvm19`.
-    Install LLVM either via `mamba`/`conda`:
+*   **Windows:** The PyPI `drjit`/`mitsuba` wheels do not bundle `LLVM-C.dll`.
+    Install `libllvm-c19` via `mamba`/`conda` (`conda-forge` packages
+    `LLVM-C.dll` in `libllvm-c19`, not `libllvm19`, and places it on `PATH` by
+    default):
 
     ```powershell
-    mamba install -n gnm -c conda-forge libllvm19
-    $env:DRJIT_LIBLLVM_PATH = "<env_path>\Library\bin\LLVM-C.dll"
+    mamba install -n gnm -c conda-forge libllvm-c19
     ```
 
-    or via the official Windows LLVM installer
+    If needed, set
+    `$env:DRJIT_LIBLLVM_PATH = "<env_path>\Library\bin\LLVM-C.dll"`.
+    Alternatively, use the official Windows LLVM installer
     (`winget install -e --id LLVM.LLVM`) and set
     `$env:DRJIT_LIBLLVM_PATH = "C:\Program Files\LLVM\bin\LLVM-C.dll"`.
 *   **Video I/O:** The video examples use `mediapy`, which requires `ffmpeg` on
@@ -123,10 +126,10 @@ within the individual packages.
 
 **GNM Head**
 
-```bash
+```bibtex
 @article{ploumpis2026gnmhead,
   title={GNM Head: A Generative aNthropometric Model of the human head},
-  author={Ploumpis, S. and Bednarik, J. and Zoss, G. and Guseinov, R. and Prasso, L. and Chandran, P. and Boyne, O. and Choutas, V. and Bolkart, T. and Wang, D. and Chai, M. and Qiu, D. and Winberg, S. and Rainer, G. and Bridgeman, L. and Vicini, D. and Riviere, J. and Boetzel, Y. and Koumis, A. and Busch, J. and Herrera, C. and Still, J. and Ysebert, S. and Lincoln, P. and Escolano, S. O. and Rhemann, C. and Wood, E. and Beeler, T. and Zafeiriou, S.},
+  author={Ploumpis, S. and Bednarik, J. and Zoss, G. and Guseinov, R. and Prasso, L. and Chandran, P. and Boyne, O. and Choutas, V. and Bolkart, T. and Wang, D. and Chai, M. and Qiu, D. and Winberg, S. and Rainer, G. and Bridgeman, L. and Helminger, L. and Collins, E. and Vicini, D. and Riviere, J. and Boetzel, Y. and Koumis, A. and Moschoglou, S. and Busch, J. and Herrera, C. and Still, J. and Ysebert, S. and Lincoln, P. and Escolano, S. O. and Rhemann, C. and Wood, E. and Beeler, T. and Zafeiriou, S.},
   year={2026},
   eprint={2607.23687},
   archivePrefix={arXiv},
