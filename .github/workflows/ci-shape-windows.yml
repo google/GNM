@@ -26,6 +26,6 @@ jobs:
     uses: ./.github/workflows/reusable-test.yml
     with:
       os: windows-latest
-      extras: "all,dev"
+      extras: "shape-all,dev"
       test-path: "gnm/shape"
       ignore-subdir: "visualization"

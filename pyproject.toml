@@ -55,8 +55,25 @@ mitsuba = [
     "drjit",
     "mitsuba",
 ]
-all = [
+shape-all = [
     "google-gnm[jax,pytorch,mitsuba]",
+]
+predict = [
+    "ai-edge-litert",
+    "chex",
+    "einops",
+    "jax",
+    "matplotlib",
+    "mediapy",
+    "optax>=0.2.4",
+    "pillow",
+    "pygltflib",
+]
+predict-all = [
+    "google-gnm[predict,mitsuba]",
+]
+all = [
+    "google-gnm[shape-all,predict-all]",
 ]
 dev = [
     "huggingface-hub",
@@ -69,6 +86,8 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["gnm*"]
 exclude = [
+    "gnm.prediction.demos",
+    "gnm.prediction.demos.*",
     "gnm.shape.demos",
     "gnm.shape.demos.*",
 ]
@@ -81,4 +100,10 @@ exclude = [
     "data/semantic_sampler/*.npz",
     "data/**/*.txt",
     "assets/**/*",
+]
+"gnm.prediction" = [
+    "data/fitter/vertex_groups/*.npz",
+    "fitter/sample_data/**/*.jpg",
+    "fitter/sample_data/**/*.mp4",
+    "fitter/sample_data/README.md",
 ]
