@@ -1195,6 +1195,48 @@ class OpenXRAvatarTest(parameterized.TestCase):
     )
     self.assertEmpty(jax.tree_util.tree_leaves(visualizer))
 
+  def test_openxr_expression_names_end_with_tongue_directions(self) -> None:
+    self.assertLen(openxr_avatar._OPENXR_EXPRESSION_NAMES, 68)
+    self.assertEqual(
+        openxr_avatar._OPENXR_EXPRESSION_NAMES[64:68],
+        ("TongueLeft", "TongueRight", "TongueUp", "TongueDown"),
+    )
+
+  def test_resolve_target_mapping_assigns_openxr_tongue_indices(self) -> None:
+    resolved_names, target_mapping = openxr_avatar._resolve_target_mapping(
+        ("TongueLeft", "TongueRight", "TongueUp", "TongueDown")
+    )
+    self.assertEqual(resolved_names, openxr_avatar._OPENXR_EXPRESSION_NAMES)
+    self.assertEqual(
+        target_mapping,
+        {
+            "TongueLeft": (64,),
+            "TongueRight": (65,),
+            "TongueUp": (66,),
+            "TongueDown": (67,),
+        },
+    )
+
+  def test_align_openxr_weights_matches_snake_case_tongue_names(self) -> None:
+    raw_weights = np.array([[0.25, 0.5, 0.75, 1.0]], dtype=np.float32)
+    aligned_weights = openxr_avatar.align_openxr_weights(
+        raw_weights,
+        target_names=openxr_avatar._OPENXR_EXPRESSION_NAMES,
+        source_names=(
+            "tongue_left",
+            "tongue_right",
+            "tongue_up",
+            "tongue_down",
+        ),
+    )
+    self.assertEqual(aligned_weights.shape, (1, 68))
+    np.testing.assert_allclose(
+        aligned_weights[0, 64:68],
+        np.array([0.25, 0.5, 0.75, 1.0], dtype=np.float32),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(aligned_weights[0, :64], 0.0, atol=1e-6)
+
 
 if __name__ == "__main__":
   absltest.main()

@@ -153,10 +153,10 @@ _OPENXR_EXPRESSION_NAMES: tuple[str, ...] = (
     "UpperLipRaiserL",
     "UpperLipRaiserR",
     "TongueOut",
-    "TongueTipAlveolar",
-    "TongueTipInterdental",
-    "TongueFrontDorsalPalate",
-    "TongueMidDorsalPalate",
+    "TongueLeft",
+    "TongueRight",
+    "TongueUp",
+    "TongueDown",
 )
 
 _OPENXR_NORMALIZED_TO_INDEX = immutabledict.immutabledict({
