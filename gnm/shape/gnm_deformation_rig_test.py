@@ -1521,6 +1521,40 @@ def _compose_unwrapped_twist_then_swing(
 
 
 _TWIST_GRADIENT_DIAGONAL_AXIS = _unit_vector([1.0, 2.0, -2.0])
+_TWIST_GRADIENT_AXES_NUMPY = np.stack(
+    [
+        _Z_AXIS,
+        _TWIST_GRADIENT_DIAGONAL_AXIS,
+        _unit_vector([-1.0, 1.0, 1.0]),
+    ],
+    axis=0,
+).astype(np.float32)
+
+
+def _central_finite_difference_twist_gradient(
+    rotation: np.ndarray,
+    axis: np.ndarray,
+    step: float = 1e-5,
+) -> np.ndarray:
+  """Approximates d(twist_angles)/d(rotation) in float64."""
+  rotation_float64 = np.asarray(rotation, dtype=np.float64)
+  axis_float64 = np.asarray(axis, dtype=np.float64)
+  gradient = np.zeros(3, dtype=np.float64)
+  for component in range(3):
+    offset = np.zeros(3, dtype=np.float64)
+    offset[component] = step
+    plus = float(
+        gnm_deformation_rig.twist_angles(
+            rotation_float64 + offset, axis_float64
+        )
+    )
+    minus = float(
+        gnm_deformation_rig.twist_angles(
+            rotation_float64 - offset, axis_float64
+        )
+    )
+    gradient[component] = (plus - minus) / (2.0 * step)
+  return gradient
 
 
 class TwistAnglesTest(parameterized.TestCase):
@@ -1865,6 +1899,93 @@ class TwistAnglesTest(parameterized.TestCase):
     )
     self.assertEqual(result_float64.dtype, tf.float64)
     np.testing.assert_allclose(result_float64.numpy(), [0.4], atol=1e-12)
+
+  def test_jax_jit_matches_eager_and_zero_gradient_equals_axis(self) -> None:
+    axes_jax = jnp.asarray(_TWIST_GRADIENT_AXES_NUMPY)
+    rotations = jnp.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[0.7, -0.3, 0.4], [1e-4, -2e-4, 3e-4], [0.2, -0.1, 1.4 * np.pi]],
+        ],
+        dtype=jnp.float32,
+    )
+
+    eager = gnm_deformation_rig.twist_angles(rotations, axes_jax)
+    jitted = jax.jit(gnm_deformation_rig.twist_angles)(rotations, axes_jax)
+    jitted_numpy_axes = jax.jit(
+        lambda rotation: gnm_deformation_rig.twist_angles(
+            rotation, _TWIST_GRADIENT_AXES_NUMPY
+        )
+    )(rotations)
+    self.assertIs(enp.get_np_module(jitted), jnp)
+    self.assertEqual(jitted.dtype, jnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(jitted), np.asarray(eager), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_numpy_axes), np.asarray(eager), rtol=1e-6, atol=1e-6
+    )
+
+    axis_diagonal = axes_jax[1]
+    gradient_zero_single = jax.jit(
+        jax.grad(
+            lambda rotation: gnm_deformation_rig.twist_angles(
+                rotation, axis_diagonal
+            )
+        )
+    )(jnp.zeros((3,), dtype=jnp.float32))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_zero_single))))
+    np.testing.assert_allclose(
+        np.asarray(gradient_zero_single), np.asarray(axis_diagonal), atol=1e-6
+    )
+
+    gradient_zero_batch = jax.jit(
+        jax.grad(
+            lambda rotation: jnp.sum(
+                gnm_deformation_rig.twist_angles(
+                    rotation, _TWIST_GRADIENT_AXES_NUMPY
+                )
+            )
+        )
+    )(jnp.zeros((2, 3, 3), dtype=jnp.float32))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_zero_batch))))
+    np.testing.assert_allclose(
+        np.asarray(gradient_zero_batch),
+        np.broadcast_to(_TWIST_GRADIENT_AXES_NUMPY, (2, 3, 3)),
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(
+      ('taylor_region', np.array([1e-4, -2e-4, 3e-4], dtype=np.float32)),
+      ('moderate', np.array([0.7, -0.3, 0.4], dtype=np.float32)),
+      (
+          'half_turn',
+          (np.pi * _TWIST_GRADIENT_DIAGONAL_AXIS).astype(np.float32),
+      ),
+      (
+          'beyond_half_turn',
+          np.array([0.2, -0.1, 1.4 * np.pi], dtype=np.float32),
+      ),
+  )
+  def test_jax_jit_nonzero_rotation_gradient_matches_finite_difference(
+      self, rotation_numpy: np.ndarray
+  ) -> None:
+    axis_diagonal = jnp.asarray(_TWIST_GRADIENT_DIAGONAL_AXIS)
+    gradient = jax.jit(
+        jax.grad(
+            lambda rotation: gnm_deformation_rig.twist_angles(
+                rotation, axis_diagonal
+            )
+        )
+    )(jnp.asarray(rotation_numpy))
+    gradient_numpy = np.asarray(gradient)
+    self.assertTrue(np.all(np.isfinite(gradient_numpy)))
+    expected_gradient = _central_finite_difference_twist_gradient(
+        rotation_numpy, _TWIST_GRADIENT_DIAGONAL_AXIS
+    )
+    np.testing.assert_allclose(
+        gradient_numpy, expected_gradient, rtol=1e-3, atol=1e-4
+    )
 
   @parameterized.named_parameters(*_XNP_BACKENDS)
   def test_inputs_are_not_modified(self, xnp: enp.NpModule) -> None:
