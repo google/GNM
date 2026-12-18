@@ -91,6 +91,47 @@ def _make_tetrahedron_placeholder_gnm() -> _PlaceholderGNM:
   )
 
 
+def _make_placeholder_gnm(
+    *,
+    vertices: np.ndarray,
+    triangles: np.ndarray,
+    vertex_groups: np.ndarray,
+    vertex_group_names: list[str],
+    triangle_uvs: np.ndarray | None = None,
+) -> _PlaceholderGNM:
+  """Builds a minimal 2-joint placeholder GNM from custom mesh geometry."""
+  num_vertices = len(vertices)
+  if triangle_uvs is None:
+    triangle_uvs = np.zeros((len(triangles), 3, 2), dtype=np.float32)
+  return _PlaceholderGNM.from_placeholder(
+      major_version=_TESTED_GNM_SHAPE_VERSION,
+      template_vertex_positions=vertices,
+      template_joint_positions=np.zeros((2, 3), dtype=np.float32),
+      vertex_identity_basis=np.zeros((1, num_vertices, 3), dtype=np.float32),
+      joint_identity_basis=np.zeros((1, 2, 3), dtype=np.float32),
+      expression_basis=np.zeros((1, num_vertices, 3), dtype=np.float32),
+      joint_names=["root", "head"],
+      joint_parent_indices=np.array([-1, 0], dtype=np.int32),
+      skinning_weights=np.broadcast_to(
+          np.array([[0.0], [1.0]], dtype=np.float32), (2, num_vertices)
+      ).copy(),
+      triangles=triangles,
+      triangle_uvs=triangle_uvs,
+      quads=np.zeros((1, 4), dtype=np.int32),
+      quad_uvs=np.zeros((1, 4, 2), dtype=np.float32),
+      mirror_indices=np.arange(num_vertices, dtype=np.int32),
+      joint_regressor=np.zeros((2, num_vertices), dtype=np.float32),
+      pose_correctives_regressor=np.zeros(
+          (18, 3 * num_vertices), dtype=np.float32
+      ),
+      bone_aligned_template_joint_orientations=np.broadcast_to(
+          np.eye(3, dtype=np.float32), (2, 3, 3)
+      ).copy(),
+      vertex_groups=vertex_groups,
+      vertex_group_names=vertex_group_names,
+  )
+
+
 def _make_sample_inputs(
     gnm_np: gnm_numpy.GNM,
     *,
@@ -499,7 +540,7 @@ class GNMStudioTest(parameterized.TestCase):
         float(baseline[0, 2, 0] - baseline[0, 1, 0]),
     )
 
-  def test_visualize_omits_cornea_and_renders_uv_iris(self) -> None:
+  def test_visualize_renders_cornea_specular_pass_and_uv_iris(self) -> None:
     vertices = np.array(
         [
             [-0.1, -0.1, 0.0],
@@ -530,50 +571,205 @@ class GNMStudioTest(parameterized.TestCase):
     vertex_groups[0, 0:3] = 1.0  # skin
     vertex_groups[1, 3:6] = 1.0  # irises
     vertex_groups[2, 6:9] = 1.0  # eye_exteriors
-    gnm_with_eyes = _PlaceholderGNM.from_placeholder(
-        major_version=_TESTED_GNM_SHAPE_VERSION,
-        template_vertex_positions=vertices,
-        template_joint_positions=np.zeros((2, 3), dtype=np.float32),
-        vertex_identity_basis=np.zeros((1, 9, 3), dtype=np.float32),
-        joint_identity_basis=np.zeros((1, 2, 3), dtype=np.float32),
-        expression_basis=np.zeros((1, 9, 3), dtype=np.float32),
-        joint_names=["root", "head"],
-        joint_parent_indices=np.array([-1, 0], dtype=np.int32),
-        skinning_weights=np.broadcast_to(
-            np.array([[0.0], [1.0]], dtype=np.float32), (2, 9)
-        ).copy(),
+    gnm_with_eyes = _make_placeholder_gnm(
+        vertices=vertices,
         triangles=triangles,
         triangle_uvs=triangle_uvs,
-        quads=np.zeros((1, 4), dtype=np.int32),
-        quad_uvs=np.zeros((1, 4, 2), dtype=np.float32),
-        mirror_indices=np.arange(9, dtype=np.int32),
-        joint_regressor=np.zeros((2, 9), dtype=np.float32),
-        pose_correctives_regressor=np.zeros((18, 27), dtype=np.float32),
-        bone_aligned_template_joint_orientations=np.broadcast_to(
-            np.eye(3, dtype=np.float32), (2, 3, 3)
-        ).copy(),
         vertex_groups=vertex_groups,
         vertex_group_names=["skin", "irises", "eye_exteriors"],
     )
-    parts, visible_triangles = gnm_studio._build_studio_part_geometries(
-        gnm_with_eyes
+    parts, visible_triangles, cornea_triangles = (
+        gnm_studio._build_studio_part_geometries(gnm_with_eyes)
     )
     parts_by_name = {part.name: part for part in parts}
     self.assertIn("iris", parts_by_name)
     self.assertNotIn("cornea", parts_by_name)
+    self.assertNotIn("clearcoat", parts_by_name["iris"].bsdf_dict)
     self.assertIsNotNone(parts_by_name["iris"].texture_rgb)
     self.assertLen(visible_triangles, 2)
+    self.assertLen(cornea_triangles, 1)
 
     collection, parameters = _make_sample_inputs(gnm_with_eyes, num_frames=1)
-    visualizer = gnm_studio.GNMStudioVisualizer(
-        gnm_np=gnm_with_eyes,
+    for denoise_strength, enable_neck_fade, expected_calls in (
+        (0.0, False, 2),
+        (4.0, True, 3),
+    ):
+      with self.subTest(
+          denoise_strength=denoise_strength, enable_neck_fade=enable_neck_fade
+      ):
+        visualizer = gnm_studio.GNMStudioVisualizer(
+            gnm_np=gnm_with_eyes,
+            spp=2,
+            denoise_strength=denoise_strength,
+            enable_neck_fade=enable_neck_fade,
+            device=gnm_mesh.RenderDevice.CPU,
+        )
+        with mock.patch.object(
+            gnm_studio.mi, "render", wraps=gnm_studio.mi.render
+        ) as mock_render:
+          rendered = visualizer.visualize(collection, parameters)
+        self.assertEqual(mock_render.call_count, expected_calls)
+        self.assertEqual(rendered.shape, (1, 1, 1, 48, 48, 3))
+        self.assertTrue(np.any(rendered[0, 0, 0] != 240))
+
+    with self.subTest("sanitizes_non_finite_cornea_pixels"):
+      primary_rgba = np.full(
+          (48, 48, 4), [0.2, 0.4, 0.6, 1.0], dtype=np.float32
+      )
+      crop_sizes: list[tuple[int, int]] = []
+
+      def _fake_render(scene: Any, *, sensor: Any, spp: int) -> np.ndarray:
+        del scene, spp
+        crop_width, crop_height = (int(v) for v in sensor.film().crop_size())
+        crop_sizes.append((crop_width, crop_height))
+        if (crop_width, crop_height) == (48, 48):
+          return primary_rgba
+        cornea_rgba = np.zeros((crop_height, crop_width, 4), dtype=np.float32)
+        cornea_rgba[0, 0] = [np.nan, np.inf, -np.inf, 1.0]
+        return cornea_rgba
+
+      visualizer = gnm_studio.GNMStudioVisualizer(
+          gnm_np=gnm_with_eyes,
+          spp=1,
+          denoise_strength=0.0,
+          enable_neck_fade=False,
+          device=gnm_mesh.RenderDevice.CPU,
+      )
+      with (
+          mock.patch.object(gnm_studio.mi, "render", side_effect=_fake_render),
+          warnings.catch_warnings(),
+      ):
+        warnings.simplefilter("error", RuntimeWarning)
+        rendered = visualizer.visualize(collection, parameters)
+      self.assertEqual(crop_sizes[0], (48, 48))
+      self.assertLess(crop_sizes[1][0] * crop_sizes[1][1], 48 * 48)
+      self.assertEqual(rendered.shape, (1, 1, 1, 48, 48, 3))
+
+    # Without eye_exteriors, iris keeps clearcoat and skips the cornea pass.
+    gnm_without_cornea = _make_placeholder_gnm(
+        vertices=vertices[:6],
+        triangles=triangles[:2],
+        triangle_uvs=triangle_uvs[:2],
+        vertex_groups=vertex_groups[:2, :6],
+        vertex_group_names=["skin", "irises"],
+    )
+    fallback_parts, _, fallback_cornea = (
+        gnm_studio._build_studio_part_geometries(gnm_without_cornea)
+    )
+    self.assertIn(
+        "clearcoat", {p.name: p for p in fallback_parts}["iris"].bsdf_dict
+    )
+    self.assertEmpty(fallback_cornea)
+    fallback_collection, fallback_parameters = _make_sample_inputs(
+        gnm_without_cornea, num_frames=1
+    )
+    fallback_visualizer = gnm_studio.GNMStudioVisualizer(
+        gnm_np=gnm_without_cornea,
         spp=2,
+        denoise_strength=0.0,
         enable_neck_fade=False,
         device=gnm_mesh.RenderDevice.CPU,
     )
+    with mock.patch.object(
+        gnm_studio.mi, "render", wraps=gnm_studio.mi.render
+    ) as mock_render:
+      fallback_visualizer.visualize(fallback_collection, fallback_parameters)
+    self.assertEqual(mock_render.call_count, 1)
+
+  def test_camera_front_facing_mask(self) -> None:
+    vertices = np.array(
+        [[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.0, 0.1, 0.0]], dtype=np.float32
+    )
+    triangles = np.array([[0, 1, 2], [0, 2, 1]], dtype=np.int32)
+    np.testing.assert_array_equal(
+        gnm_studio._camera_front_facing_mask(
+            vertices, triangles, np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        ),
+        [True, False],
+    )
+
+  def test_compute_cornea_crop_window(self) -> None:
+    world_to_camera = np.eye(4, dtype=np.float32)
+    camera_to_image = np.array(
+        [[100.0, 0.0, 50.0], [0.0, 100.0, 50.0], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    cases = (
+        (
+            "in_frame",
+            [[-0.05, -0.02, 1.0], [0.05, 0.02, 1.0]],
+            (41, 44, 18, 12),
+        ),
+        ("behind_camera", [[0.0, 0.0, -1.0]], None),
+        (
+            "straddling_near_plane",
+            [[0.0, 0.0, -0.1], [0.0, 0.0, 1.0]],
+            (0, 0, 100, 100),
+        ),
+        ("offscreen", [[5.0, 0.0, 1.0]], None),
+    )
+    for name, points, expected in cases:
+      with self.subTest(name):
+        actual = gnm_studio._compute_cornea_crop_window(
+            np.array(points, dtype=np.float32),
+            world_to_camera,
+            camera_to_image,
+            (100, 100),
+        )
+        self.assertEqual(actual, expected)
+
+  @parameterized.named_parameters(
+      dict(testcase_name="with_neck_fade", enable_neck_fade=True),
+      dict(testcase_name="without_neck_fade", enable_neck_fade=False),
+  )
+  def test_visualize_culls_backfacing_self_intersection_groups(
+      self, enable_neck_fade: bool
+  ) -> None:
+    # Place a back-facing ear triangle in front of a front-facing skin triangle
+    # at image center; culling prevents it from punching a background cutout.
+    vertices = np.array(
+        [
+            [-0.18, -0.18, 0.0],
+            [0.18, -0.18, 0.0],
+            [0.0, 0.22, 0.0],
+            [-0.12, -0.12, 0.08],
+            [0.12, -0.12, 0.08],
+            [0.0, 0.16, 0.08],
+        ],
+        dtype=np.float32,
+    )
+    triangles = np.array([[0, 1, 2], [3, 5, 4]], dtype=np.int32)
+    vertex_groups = np.zeros((2, 6), dtype=np.float32)
+    vertex_groups[0, 0:3] = 1.0  # skin
+    vertex_groups[1, 3:6] = 1.0  # ears (in _BACKFACE_CULL_VERTEX_GROUPS)
+    gnm_self_intersecting = _make_placeholder_gnm(
+        vertices=vertices,
+        triangles=triangles,
+        vertex_groups=vertex_groups,
+        vertex_group_names=["skin", "ears"],
+    )
+    parts, _, _ = gnm_studio._build_studio_part_geometries(
+        gnm_self_intersecting
+    )
+    parts_by_name = {part.name: part for part in parts}
+    np.testing.assert_array_equal(
+        parts_by_name["skin"].backface_cull_mask, [False, True]
+    )
+
+    collection, parameters = _make_sample_inputs(
+        gnm_self_intersecting, num_frames=1
+    )
+    visualizer = gnm_studio.GNMStudioVisualizer(
+        gnm_np=gnm_self_intersecting,
+        spp=2,
+        denoise_strength=4.0,
+        enable_neck_fade=enable_neck_fade,
+        device=gnm_mesh.RenderDevice.CPU,
+    )
     rendered = visualizer.visualize(collection, parameters)
-    self.assertEqual(rendered.shape, (1, 1, 1, 48, 48, 3))
-    self.assertTrue(np.any(rendered[0, 0, 0] != 240))
+    center_pixel = rendered[0, 0, 0, 24, 24]
+    self.assertFalse(np.all(center_pixel == [240, 240, 240]))
+    self.assertGreater(int(center_pixel[2]), int(center_pixel[0]))
 
   def test_edgeflow_skin_texture_respects_strength(self) -> None:
     edgeflow = np.ones((16, 16), dtype=np.float32)

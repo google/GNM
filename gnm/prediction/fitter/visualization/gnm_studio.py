@@ -51,6 +51,13 @@ _EDGEFLOW_TARGET_SIZE: int = 2048
 _EDGEFLOW_GAMMA: float = 2.2
 _DEFAULT_EDGEFLOW_STRENGTH: float = 0.62
 _IRIS_TEXTURE_SIZE: int = 256
+_BACKFACE_CULL_VERTEX_GROUPS: tuple[str, ...] = (
+    "ears",
+    "mouth_sock",
+    "lower_lip",
+    "upper_lip",
+    "chin_region",
+)
 _DEFAULT_DENOISE_STRENGTH: float = 4.0
 _ALBEDO_DENOISE_EPSILON: float = 0.15
 _ALBEDO_DENOISE_TEMPLATE_WINDOW: int = 3
@@ -125,13 +132,16 @@ class _StudioPartGeometry:
 
   Attributes:
     name: Part identifier (`skin`, `sclera`, `iris`, `pupil`, `teeth`, `gums`,
-      `tongue`, or `cornea`).
+      or `tongue`).
     triangles: Triangle vertex index array of shape `(F_part, 3)`.
     bsdf_dict: Mitsuba BSDF dictionary configuration for `mi.load_dict`.
     triangle_uvs: Optional per-triangle-corner UVs `(F_part, 3, 2)`.
     texture_rgb: Optional linear RGB texture bitmap `(H, W, 3)` for UV-mapped
       parts (`skin` edgeflow or procedural `iris`).
     vertex_colors: Optional linear RGB per-vertex colors `(V, 3)`.
+    backface_cull_mask: Optional boolean mask `(F_part,)` marking triangles in
+      self-intersection-prone regions whose backfaces are culled before
+      primary path tracing.
   """
 
   name: str
@@ -140,6 +150,16 @@ class _StudioPartGeometry:
   triangle_uvs: jt.Float[np.ndarray, "F_part 3 2"] | None = None
   texture_rgb: jt.Float[np.ndarray, "H W 3"] | None = None
   vertex_colors: jt.Float[np.ndarray, "V 3"] | None = None
+  backface_cull_mask: jt.Bool[np.ndarray, "F_part"] | None = None
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _CorneaPassAssets:
+  """Prebuilt geometry and BSDFs for the additive corneal specular pass."""
+
+  triangles: jt.Int[np.ndarray, "F_cornea 3"]
+  cornea_bsdf: "mi.BSDF"
+  holdout_bsdf: "mi.BSDF"
 
 
 def build_rect_area_light_dict(
@@ -430,6 +450,20 @@ def compute_smooth_vertex_normals(
   return (vertex_normals / lengths).astype(np.float32)
 
 
+def _camera_front_facing_mask(
+    vertices: jt.Float[np.ndarray, "V 3"],
+    triangles: jt.Int[np.ndarray, "F 3"],
+    camera_position: jt.Float[np.ndarray, "3"],
+) -> jt.Bool[np.ndarray, "F"]:
+  """Returns a boolean mask of triangles facing `camera_position`."""
+  vertex_0 = vertices[triangles[:, 0]]
+  vertex_1 = vertices[triangles[:, 1]]
+  vertex_2 = vertices[triangles[:, 2]]
+  face_normals = np.cross(vertex_1 - vertex_0, vertex_2 - vertex_0)
+  view_vectors = camera_position[np.newaxis, :] - vertex_0
+  return np.sum(face_normals * view_vectors, axis=-1) > 0.0
+
+
 def _resolve_group_mask(
     gnm_np: gnm_numpy.GNM,
     *group_names: str,
@@ -577,6 +611,28 @@ def _build_procedural_iris_texture(
   return _srgb_to_linear(iris_srgb)
 
 
+def _eye_shading_fields(part_name: str, has_cornea: bool) -> dict[str, float]:
+  """Returns Principled BSDF shading fields for an interior eyeball part."""
+  if has_cornea:
+    roughness, specular = {
+        "iris": (0.55, 0.05),
+        "sclera": (0.40, 0.10),
+        "pupil": (0.60, 0.02),
+    }[part_name]
+    return {"roughness": roughness, "specular": specular}
+  roughness, specular, clearcoat_gloss = {
+      "iris": (0.05, 0.55, 0.98),
+      "sclera": (0.05, 0.50, 0.98),
+      "pupil": (0.02, 0.60, 0.99),
+  }[part_name]
+  return {
+      "roughness": roughness,
+      "specular": specular,
+      "clearcoat": 1.0,
+      "clearcoat_gloss": clearcoat_gloss,
+  }
+
+
 def _build_studio_part_geometries(
     gnm_np: gnm_numpy.GNM,
     *,
@@ -585,8 +641,9 @@ def _build_studio_part_geometries(
 ) -> tuple[
     tuple[_StudioPartGeometry, ...],
     jt.Int[np.ndarray, "F_vis 3"],
+    jt.Int[np.ndarray, "F_cornea 3"],
 ]:
-  """Splits GNM mesh triangles into Principled BSDF material subsets."""
+  """Splits GNM mesh triangles into Principled BSDF parts and cornea faces."""
   all_triangles = np.asarray(gnm_np.triangles, dtype=np.int32)
   eye_exterior_mask = _resolve_group_mask(gnm_np, "eye_exteriors")[
       all_triangles
@@ -648,6 +705,8 @@ def _build_studio_part_geometries(
         )
         skin_triangle_uvs = all_triangle_uvs[skin_mask]
 
+  cornea_triangles = all_triangles[eye_exterior_mask]
+  has_cornea = len(cornea_triangles) > 0
   iris_only_mask = iris_mask & ~pupil_mask
   iris_triangles = all_triangles[iris_only_mask]
   iris_triangle_uvs: jt.Float[np.ndarray, "F_iris 3 2"] | None = None
@@ -663,10 +722,7 @@ def _build_studio_part_geometries(
     iris_bsdf_dict: dict[str, Any] = {
         "type": "principled",
         "base_color": {"type": "rgb", "value": [0.05, 0.10, 0.16]},
-        "roughness": 0.05,
-        "specular": 0.55,
-        "clearcoat": 1.0,
-        "clearcoat_gloss": 0.98,
+        **_eye_shading_fields("iris", has_cornea),
     }
   else:
     iris_vertex_colors = _compute_iris_vertex_colors(
@@ -679,10 +735,7 @@ def _build_studio_part_geometries(
             "type": "mesh_attribute",
             "name": "vertex_colors",
         },
-        "roughness": 0.05,
-        "specular": 0.55,
-        "clearcoat": 1.0,
-        "clearcoat_gloss": 0.98,
+        **_eye_shading_fields("iris", has_cornea),
     }
 
   candidate_parts = (
@@ -707,10 +760,7 @@ def _build_studio_part_geometries(
           bsdf_dict={
               "type": "principled",
               "base_color": {"type": "rgb", "value": [0.85, 0.88, 0.92]},
-              "roughness": 0.05,
-              "specular": 0.50,
-              "clearcoat": 1.0,
-              "clearcoat_gloss": 0.98,
+              **_eye_shading_fields("sclera", has_cornea),
           },
       ),
       _StudioPartGeometry(
@@ -727,10 +777,7 @@ def _build_studio_part_geometries(
           bsdf_dict={
               "type": "principled",
               "base_color": {"type": "rgb", "value": [0.004, 0.004, 0.004]},
-              "roughness": 0.02,
-              "specular": 0.60,
-              "clearcoat": 1.0,
-              "clearcoat_gloss": 0.99,
+              **_eye_shading_fields("pupil", has_cornea),
           },
       ),
       _StudioPartGeometry(
@@ -770,25 +817,34 @@ def _build_studio_part_geometries(
           },
       ),
   )
-  # Omit `eye_exteriors` from rendered parts: Mitsuba's `path` NEE shadow rays
-  # treat a `blendbsdf` cornea shell as opaque and `max_depth=3` terminates
-  # indirect exit rays, turning eyeballs pitch black. Specular catchlights come
-  # directly from `clearcoat=1.0` on `sclera`, `iris`, and `pupil`.
-  active_parts = tuple(
-      part for part in candidate_parts if len(part.triangles) > 0
+  # Omit `eye_exteriors` from the primary path-traced pass so Mitsuba's NEE
+  # shadow rays illuminate `sclera`, `iris`, and `pupil` directly without
+  # darkening; corneal catchlights are rendered in a separate specular pass.
+  backface_cull_vertices = _resolve_group_mask(
+      gnm_np, *_BACKFACE_CULL_VERTEX_GROUPS
   )
+  active_parts: list[_StudioPartGeometry] = []
+  for part in candidate_parts:
+    if len(part.triangles) == 0:
+      continue
+    cull_mask = backface_cull_vertices[part.triangles].any(axis=1)
+    if np.any(cull_mask):
+      part = dataclasses.replace(part, backface_cull_mask=cull_mask)
+    active_parts.append(part)
   visible_triangles = all_triangles[~eye_exterior_mask]
-  return active_parts, visible_triangles
+  return tuple(active_parts), visible_triangles, cornea_triangles
 
 
 @pytree.pytree_dataclass
 class GNMStudioVisualizer(base.Visualizer):
   """Renders GNM meshes with studio Principled BSDF lighting and neck fade.
 
-  Produces glossy clearcoat eyes with subtle corneal catchlights, separated
-  intra-oral materials, camera-local 3-point studio area illumination (`path`
-  integrator with albedo-demodulated irradiance denoising), and smooth neck
-  alpha compositing onto the observed background canvas.
+  Produces corneal catchlights via an additive specular pass on `eye_exteriors`
+  (falling back to clearcoat eye shading when absent), separated intra-oral
+  materials, backface culling for self-intersection-prone regions, camera-local
+  3-point studio area illumination (`path` integrator with albedo-demodulated
+  irradiance denoising), and smooth neck alpha compositing onto the observed
+  background canvas.
 
   Attributes:
     gnm_np: NumPy `GNM` shape model instance.
@@ -972,7 +1028,7 @@ class GNMStudioVisualizer(base.Visualizer):
     if not np.any(collection_mask):
       return background_images.copy()
 
-    parts, visible_triangles = _build_studio_part_geometries(
+    parts, visible_triangles, cornea_triangles = _build_studio_part_geometries(
         self.gnm_np,
         use_edgeflow=self.use_edgeflow,
         edgeflow_strength=self.edgeflow_strength,
@@ -1014,6 +1070,22 @@ class GNMStudioVisualizer(base.Visualizer):
           "type": "diffuse",
           "reflectance": {"type": "rgb", "value": [1.0, 1.0, 1.0]},
       })
+      cornea_assets: _CorneaPassAssets | None = None
+      if len(cornea_triangles) > 0:
+        cornea_assets = _CorneaPassAssets(
+            triangles=cornea_triangles,
+            cornea_bsdf=mi.load_dict({
+                "type": "principled",
+                "base_color": {"type": "rgb", "value": [0.0, 0.0, 0.0]},
+                "roughness": 0.015,
+                "specular": 0.35,
+                "clearcoat": 0.0,
+            }),
+            holdout_bsdf=mi.load_dict({
+                "type": "diffuse",
+                "reflectance": {"type": "rgb", "value": [0.0, 0.0, 0.0]},
+            }),
+        )
 
       if is_shared_background:
         active_frame_view = np.any(collection_mask, axis=0)
@@ -1041,6 +1113,7 @@ class GNMStudioVisualizer(base.Visualizer):
               part_bsdfs=part_bsdfs,
               fade_colors=fade_colors,
               alpha_white_bsdf=alpha_white_bsdf,
+              cornea_assets=cornea_assets,
           )
           output_canvas[0, frame_index, view_index] = rendered_frame
       else:
@@ -1066,6 +1139,7 @@ class GNMStudioVisualizer(base.Visualizer):
               part_bsdfs=part_bsdfs,
               fade_colors=fade_colors,
               alpha_white_bsdf=alpha_white_bsdf,
+              cornea_assets=cornea_assets,
           )
           output_canvas[person_index, frame_index, view_index] = rendered_frame
     return output_canvas
@@ -1096,6 +1170,7 @@ class GNMStudioVisualizer(base.Visualizer):
       part_bsdfs: Mapping[str, "mi.BSDF"],
       fade_colors: jt.Float[np.ndarray, "V 3"],
       alpha_white_bsdf: "mi.BSDF",
+      cornea_assets: _CorneaPassAssets | None = None,
   ) -> jt.UInt8[np.ndarray, "H W 3"]:
     """Renders one frame of studio-lit GNM mesh(es) and composites it."""
     width, height = image_size
@@ -1108,6 +1183,9 @@ class GNMStudioVisualizer(base.Visualizer):
         camera_conversions.OPENCV_TO_OPENGL @ world_to_camera
     )
     camera_to_world_opengl = np.linalg.inv(world_to_camera_opengl)
+    camera_position = np.asarray(
+        camera_to_world_opengl[:3, 3], dtype=np.float32
+    )
     all_vertices = np.concatenate(vertices_per_person, axis=0)
     vertices_opengl = (
         all_vertices @ world_to_camera_opengl[:3, :3].T
@@ -1140,13 +1218,10 @@ class GNMStudioVisualizer(base.Visualizer):
       }
     else:
       integrator_dict = path_integrator
-    scene_dict: dict[str, Any] = {
-        "type": "scene",
-        "integrator": integrator_dict,
-    }
+    studio_lights: dict[str, Any] = {}
     for light_name, light_spec in _DEFAULT_STUDIO_LIGHTS:
       offset = np.array(light_spec.offset_opengl, dtype=np.float32)
-      scene_dict[light_name] = build_rect_area_light_dict(
+      studio_lights[light_name] = build_rect_area_light_dict(
           origin_world=opengl_to_world(offset + face_offset_opengl),
           target_world=target_world,
           width=light_spec.width,
@@ -1155,22 +1230,38 @@ class GNMStudioVisualizer(base.Visualizer):
           color=light_spec.color,
           up_vector=camera_up_world,
       )
-
+    scene_dict: dict[str, Any] = {
+        "type": "scene",
+        "integrator": integrator_dict,
+        **studio_lights,
+    }
+    holdout_meshes: list[tuple[np.ndarray, np.ndarray]] = []
     for mesh_index, vertices in enumerate(vertices_per_person):
       body_normals = compute_smooth_vertex_normals(
           vertices,
           visible_triangles,
       )
+      holdout_faces: list[np.ndarray] = []
       for part in parts:
+        part_triangles = part.triangles
+        part_triangle_uvs = part.triangle_uvs
+        if part.backface_cull_mask is not None:
+          keep_mask = (~part.backface_cull_mask) | _camera_front_facing_mask(
+              vertices, part.triangles, camera_position
+          )
+          part_triangles = part.triangles[keep_mask]
+          if part_triangle_uvs is not None:
+            part_triangle_uvs = part_triangle_uvs[keep_mask]
+        if len(part_triangles) == 0:
+          continue
         properties = mi.Properties()
         properties["bsdf"] = part_bsdfs[part.name]
         mesh_key = f"gnm_{mesh_index}_{part.name}"
-        part_vertex_normals = body_normals
-        if part.triangle_uvs is not None:
-          flat_indices = part.triangles.reshape(-1)
+        if part_triangle_uvs is not None:
+          flat_indices = part_triangles.reshape(-1)
           part_vertices = vertices[flat_indices]
-          part_normals = part_vertex_normals[flat_indices]
-          part_uvs = part.triangle_uvs.reshape(-1, 2)
+          part_normals = body_normals[flat_indices]
+          part_uvs = part_triangle_uvs.reshape(-1, 2)
           part_faces = np.arange(flat_indices.size, dtype=np.int32).reshape(
               -1, 3
           )
@@ -1185,20 +1276,24 @@ class GNMStudioVisualizer(base.Visualizer):
         elif part.vertex_colors is not None:
           scene_dict[mesh_key] = render_gnm_mitsuba.create_mitsuba_mesh(
               vertices=vertices,
-              faces=part.triangles,
-              vertex_normals=part_vertex_normals,
+              faces=part_triangles,
+              vertex_normals=body_normals,
               vertex_colors=part.vertex_colors,
               properties=properties,
           )
         else:
           scene_dict[mesh_key] = render_gnm_mitsuba.create_mitsuba_mesh(
               vertices=vertices,
-              faces=part.triangles,
-              vertex_normals=part_vertex_normals,
+              faces=part_triangles,
+              vertex_normals=body_normals,
               properties=properties,
           )
+        if cornea_assets is not None:
+          holdout_faces.append(part_triangles)
+      if cornea_assets is not None and holdout_faces:
+        holdout_meshes.append((vertices, np.concatenate(holdout_faces, axis=0)))
 
-    sensor = mi.load_dict({
+    sensor_dict: dict[str, Any] = {
         "type": "perspective",
         "fov": fov_x,
         "principal_point_offset_x": offset_x,
@@ -1212,7 +1307,8 @@ class GNMStudioVisualizer(base.Visualizer):
             "rfilter": {"type": "gaussian", "stddev": 0.4},
         },
         "sampler": {"type": "multijitter", "sample_count": self.spp},
-    })
+    }
+    sensor = mi.load_dict(sensor_dict)
     scene = mi.load_dict(scene_dict)
     if use_albedo_denoise:
       mi.render(scene, sensor=sensor, spp=self.spp)
@@ -1241,6 +1337,19 @@ class GNMStudioVisualizer(base.Visualizer):
       albedo_raw = None
       rendered_coverage = _sanitize_coverage(rendered_rgba[..., 3:4])
 
+    cornea_specular_linear = None
+    if cornea_assets is not None:
+      cornea_specular_linear = _render_cornea_specular(
+          vertices_per_person=vertices_per_person,
+          holdout_meshes=holdout_meshes,
+          cornea_assets=cornea_assets,
+          camera_position=camera_position,
+          world_to_camera=world_to_camera,
+          camera_to_image=camera_to_image,
+          studio_lights=studio_lights,
+          sensor_dict=sensor_dict,
+      )
+
     if self.enable_neck_fade and len(visible_triangles) > 0:
       alpha_scene_dict: dict[str, Any] = {
           "type": "scene",
@@ -1252,12 +1361,21 @@ class GNMStudioVisualizer(base.Visualizer):
           },
       }
       for mesh_idx, vertices in enumerate(vertices_per_person):
+        # Pre-filter back-facing triangles out of the BVH so protruding
+        # backfaces do not occlude front-facing surfaces behind them.
+        front_visible = visible_triangles[
+            _camera_front_facing_mask(
+                vertices, visible_triangles, camera_position
+            )
+        ]
+        if len(front_visible) == 0:
+          continue
         alpha_properties = mi.Properties()
         alpha_properties["bsdf"] = alpha_white_bsdf
         alpha_scene_dict[f"alpha_mesh_{mesh_idx}"] = (
             render_gnm_mitsuba.create_mitsuba_mesh(
                 vertices=vertices,
-                faces=visible_triangles,
+                faces=front_visible,
                 vertex_colors=fade_colors,
                 properties=alpha_properties,
             )
@@ -1297,6 +1415,8 @@ class GNMStudioVisualizer(base.Visualizer):
           rendered_coverage,
           filter_strength=self.denoise_strength,
       )
+    if cornea_specular_linear is not None:
+      rendered_linear_rgb = rendered_linear_rgb + cornea_specular_linear
     safe_alpha = np.clip(
         np.nan_to_num(composite_alpha, nan=0.0, posinf=1.0, neginf=0.0),
         0.0,
@@ -1325,6 +1445,128 @@ class GNMStudioVisualizer(base.Visualizer):
     )
     composited = np.nan_to_num(composited, nan=0.0, posinf=1.0, neginf=0.0)
     return (composited * 255.0 + 0.5).astype(np.uint8)
+
+
+def _compute_cornea_crop_window(
+    cornea_vertices: jt.Float[np.ndarray, "V_cornea 3"],
+    world_to_camera: jt.Float[np.ndarray, "4 4"],
+    camera_to_image: jt.Float[np.ndarray, "3 3"],
+    image_size: tuple[int, int],
+) -> tuple[int, int, int, int] | None:
+  """Returns padded `(x0, y0, width, height)` for projected corneas, or None."""
+  width, height = image_size
+  vertices_camera = (
+      cornea_vertices @ world_to_camera[:3, :3].T + world_to_camera[:3, 3]
+  )
+  depths = vertices_camera[:, 2]
+  if np.all(depths <= 1e-4):
+    return None
+  if np.any(depths <= 1e-4):
+    return (0, 0, width, height)
+  projected = (vertices_camera @ camera_to_image.T)[:, :2] / depths[:, None]
+  low = np.maximum(np.floor(projected.min(axis=0)).astype(int) - 4, 0)
+  high = np.minimum(
+      np.ceil(projected.max(axis=0)).astype(int) + 4, [width, height]
+  )
+  if np.any(high <= low):
+    return None
+  return (
+      int(low[0]),
+      int(low[1]),
+      int(high[0] - low[0]),
+      int(high[1] - low[1]),
+  )
+
+
+def _render_cornea_specular(
+    *,
+    vertices_per_person: Sequence[jt.Float[np.ndarray, "V 3"]],
+    holdout_meshes: Sequence[tuple[np.ndarray, np.ndarray]],
+    cornea_assets: _CorneaPassAssets,
+    camera_position: jt.Float[np.ndarray, "3"],
+    world_to_camera: jt.Float[np.ndarray, "4 4"],
+    camera_to_image: jt.Float[np.ndarray, "3 3"],
+    studio_lights: Mapping[str, Any],
+    sensor_dict: Mapping[str, Any],
+) -> jt.Float[np.ndarray, "H W 3"] | None:
+  """Renders additive linear HDR corneal catchlights over a cropped window."""
+  front_corneas = []
+  for mesh_index, vertices in enumerate(vertices_per_person):
+    front_faces = cornea_assets.triangles[
+        _camera_front_facing_mask(
+            vertices, cornea_assets.triangles, camera_position
+        )
+    ]
+    if len(front_faces) > 0:
+      front_corneas.append((mesh_index, vertices, front_faces))
+  if not front_corneas:
+    return None
+
+  film = sensor_dict["film"]
+  width, height = int(film["width"]), int(film["height"])
+  cornea_vertices = np.concatenate(
+      [vertices[np.unique(faces)] for _, vertices, faces in front_corneas],
+      axis=0,
+  )
+  crop_window = _compute_cornea_crop_window(
+      cornea_vertices, world_to_camera, camera_to_image, (width, height)
+  )
+  if crop_window is None:
+    return None
+
+  scene_dict: dict[str, Any] = {
+      "type": "scene",
+      "integrator": {"type": "path", "max_depth": 2, "hide_emitters": True},
+      **studio_lights,
+  }
+  for mesh_index, vertices, front_faces in front_corneas:
+    properties = mi.Properties()
+    properties["bsdf"] = cornea_assets.cornea_bsdf
+    scene_dict[f"cornea_{mesh_index}"] = render_gnm_mitsuba.create_mitsuba_mesh(
+        vertices=vertices,
+        faces=front_faces,
+        vertex_normals=compute_smooth_vertex_normals(
+            vertices, cornea_assets.triangles
+        ),
+        properties=properties,
+    )
+  for mesh_index, (vertices, faces) in enumerate(holdout_meshes):
+    properties = mi.Properties()
+    properties["bsdf"] = cornea_assets.holdout_bsdf
+    scene_dict[f"holdout_{mesh_index}"] = (
+        render_gnm_mitsuba.create_mitsuba_mesh(
+            vertices=vertices, faces=faces, properties=properties
+        )
+    )
+
+  crop_x, crop_y, crop_width, crop_height = crop_window
+  cornea_sensor = mi.load_dict({
+      **sensor_dict,
+      "film": {
+          **film,
+          "crop_offset_x": crop_x,
+          "crop_offset_y": crop_y,
+          "crop_width": crop_width,
+          "crop_height": crop_height,
+      },
+  })
+  cornea_rgba = np.asarray(
+      mi.render(
+          mi.load_dict(scene_dict),
+          sensor=cornea_sensor,
+          spp=sensor_dict["sampler"]["sample_count"],
+      ),
+      dtype=np.float32,
+  )
+  cornea_linear = np.zeros((height, width, 3), dtype=np.float32)
+  cornea_linear[crop_y : crop_y + crop_height, crop_x : crop_x + crop_width] = (
+      np.clip(
+          np.nan_to_num(cornea_rgba[..., :3], nan=0.0, posinf=1e4, neginf=0.0),
+          0.0,
+          1e4,
+      )
+  )
+  return cornea_linear
 
 
 def _skin_chunk(
