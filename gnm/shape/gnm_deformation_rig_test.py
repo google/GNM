@@ -3752,6 +3752,149 @@ class DeformationTransformsTest(parameterized.TestCase):
         random_rotations_variable.numpy(), random_rotations_numpy
     )
 
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_open_batch_dimensions_match_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ) -> None:
+    rig = _make_chain_rig()
+    rig_no_twist = rig.without_twist()
+    orientations_tensorflow = tf.constant(_CHAIN_ORIENTATIONS, dtype=tf.float32)
+    loss_weights_numpy = (
+        np.random.default_rng(seed=42).normal(size=(6, 4, 4)).astype(np.float32)
+    )
+    loss_weights_tensorflow = tf.constant(loss_weights_numpy, dtype=tf.float32)
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[
+            tf.TensorSpec([None, 4, 4, 4], tf.float32),
+            tf.TensorSpec([None, 4, 3], tf.float32),
+        ],
+    )
+    def open_1d_batch(transforms_input, rotations_input):
+      with tf.GradientTape() as tape:
+        tape.watch([transforms_input, rotations_input])
+        output = gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_input, rotations_input, _CHAIN_ORIENTATIONS, rig
+        )
+        loss = tf.reduce_sum(loss_weights_tensorflow * output)
+      gradient_transforms, gradient_rotations = tape.gradient(
+          loss, [transforms_input, rotations_input]
+      )
+      return output, gradient_transforms, gradient_rotations
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[
+            tf.TensorSpec([None, None, 4, 4, 4], tf.float32),
+            tf.TensorSpec([None, None, 4, 3], tf.float32),
+        ],
+    )
+    def open_2d_batch(transforms_input, rotations_input):
+      return gnm_deformation_rig.deformation_joint_transforms_world(
+          transforms_input, rotations_input, orientations_tensorflow, rig
+      )
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[
+            tf.TensorSpec([None, 4, 4, 4], tf.float32),
+            tf.TensorSpec([None, 4, 3], tf.float32),
+        ],
+    )
+    def open_1d_no_twist(transforms_input, rotations_input):
+      return gnm_deformation_rig.deformation_joint_transforms_world(
+          transforms_input, rotations_input, None, rig_no_twist
+      )
+
+    transforms_1d_numpy, rotations_1d_numpy, _ = _random_chain_pose(
+        seed=40, batch_shape=(3,)
+    )
+    rotations_1d_numpy[0] = 0.0
+    transforms_1d_numpy[0] = gnm_common.joint_transforms_world(
+        joints=_CHAIN_JOINT_POSITIONS,
+        rotations=rotations_1d_numpy[0],
+        translation=np.zeros((3,), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+    transforms_1d_tensorflow = tf.constant(
+        transforms_1d_numpy, dtype=tf.float32
+    )
+    rotations_1d_tensorflow = tf.constant(rotations_1d_numpy, dtype=tf.float32)
+
+    transforms_2d_numpy, rotations_2d_numpy, _ = _random_chain_pose(
+        seed=41, batch_shape=(2, 3)
+    )
+    transforms_2d_tensorflow = tf.constant(
+        transforms_2d_numpy, dtype=tf.float32
+    )
+    rotations_2d_tensorflow = tf.constant(rotations_2d_numpy, dtype=tf.float32)
+
+    with self.assertNoLogs(level='WARNING'):
+      output_1d, gradient_1d_transforms, gradient_1d_rotations = open_1d_batch(
+          transforms_1d_tensorflow, rotations_1d_tensorflow
+      )
+      output_2d = open_2d_batch(
+          transforms_2d_tensorflow, rotations_2d_tensorflow
+      )
+      output_1d_no_twist = open_1d_no_twist(
+          transforms_1d_tensorflow, rotations_1d_tensorflow
+      )
+
+    self.assertEqual(output_1d.dtype, tf.float32)
+    self.assertEqual(tuple(output_1d.shape), (3, 6, 4, 4))
+    np.testing.assert_allclose(
+        output_1d.numpy(),
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_1d_tensorflow,
+            rotations_1d_tensorflow,
+            orientations_tensorflow,
+            rig,
+        ).numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(gradient_1d_transforms)
+    self.assertIsNotNone(gradient_1d_rotations)
+    self.assertTrue(np.all(np.isfinite(gradient_1d_transforms.numpy())))
+    self.assertTrue(np.all(np.isfinite(gradient_1d_rotations.numpy())))
+    expected_1d_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            transforms_1d_numpy,
+            rotations_1d_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        gradient_1d_rotations.numpy(),
+        expected_1d_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+
+    self.assertEqual(output_2d.dtype, tf.float32)
+    self.assertEqual(tuple(output_2d.shape), (2, 3, 6, 4, 4))
+    np.testing.assert_allclose(
+        output_2d.numpy(),
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_2d_tensorflow,
+            rotations_2d_tensorflow,
+            orientations_tensorflow,
+            rig,
+        ).numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    self.assertEqual(output_1d_no_twist.dtype, tf.float32)
+    self.assertEqual(tuple(output_1d_no_twist.shape), (3, 6, 4, 4))
+    np.testing.assert_array_equal(
+        output_1d_no_twist.numpy(),
+        transforms_1d_numpy[:, rig_no_twist.control_joint_indices, :, :],
+    )
+
 
 if __name__ == '__main__':
   absltest.main()
