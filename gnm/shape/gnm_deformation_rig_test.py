@@ -1520,6 +1520,9 @@ def _compose_unwrapped_twist_then_swing(
   return ((angle / imaginary_norm) * imaginary).astype(np.float32)
 
 
+_TWIST_GRADIENT_DIAGONAL_AXIS = _unit_vector([1.0, 2.0, -2.0])
+
+
 class TwistAnglesTest(parameterized.TestCase):
   """Tests for twist_angles."""
 
@@ -1746,6 +1749,143 @@ class TwistAnglesTest(parameterized.TestCase):
         axes_backend,
     )
     self.assertEqual(tuple(angles_empty.shape), (0, 3))
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_recovers_twist_followed_by_swing_across_axes_and_angles(
+      self, xnp: enp.NpModule
+  ) -> None:
+    axis_frames = (
+        (
+            _unit_vector([1.0, 0.0, 0.0]),
+            _unit_vector([0.0, 1.0, 0.0]),
+            _unit_vector([0.0, 0.0, 1.0]),
+        ),
+        (
+            _unit_vector([0.0, 1.0, 0.0]),
+            _unit_vector([0.0, 0.0, 1.0]),
+            _unit_vector([1.0, 0.0, 0.0]),
+        ),
+        (
+            _unit_vector([1.0, 2.0, -2.0]),
+            _unit_vector([2.0, -1.0, 0.0]),
+            _unit_vector([2.0, 4.0, 5.0]),
+        ),
+        (
+            _unit_vector([-2.0, 1.0, 2.0]),
+            _unit_vector([1.0, 2.0, 0.0]),
+            _unit_vector([-4.0, 2.0, -5.0]),
+        ),
+    )
+    twist_values = (-2.1, -0.45, 0.0, 0.4, 1.85)
+    swing_coefficients = ((0.6, -0.3), (-0.8, 0.5), (0.0, 1.1))
+
+    rotations_list = []
+    axes_list = []
+    expected_list = []
+    for twist_axis, basis_u, basis_v in axis_frames:
+      for twist_angle in twist_values:
+        for coefficient_u, coefficient_v in swing_coefficients:
+          swing_vector = coefficient_u * basis_u + coefficient_v * basis_v
+          rotations_list.append(
+              _compose_twist_then_swing(twist_axis, twist_angle, swing_vector)
+          )
+          axes_list.append(twist_axis)
+          expected_list.append(twist_angle)
+
+    rotations_numpy = np.stack(rotations_list, axis=0).astype(np.float32)
+    axes_numpy = np.stack(axes_list, axis=0).astype(np.float32)
+    expected = np.array(expected_list, dtype=np.float32)
+
+    angles = gnm_deformation_rig.twist_angles(
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(axes_numpy, xnp),
+    )
+
+    self.assertEqual(tuple(angles.shape), expected.shape)
+    np.testing.assert_allclose(np.asarray(angles), expected, atol=1e-5)
+
+  @parameterized.named_parameters(
+      ('numpy', np, np.float64),
+      ('jax', enp.lazy.jnp, jnp.result_type(jnp.float32, np.float64)),
+      ('tensorflow', enp.lazy.tnp, tf.float32),
+      ('pytorch', enp.lazy.torch, torch.float32),
+  )
+  def test_preserves_backend_and_expected_dtype_for_mixed_axes(
+      self, xnp: enp.NpModule, expected_mixed_dtype: object
+  ) -> None:
+    rotations_numpy = np.array(
+        [
+            [[0.0, 0.0, 0.4], [0.2, 0.0, 0.0]],
+            [[0.0, 0.0, -0.3], [0.0, 0.0, 0.0]],
+        ],
+        dtype=np.float32,
+    )
+    axes_float32_numpy = np.array(
+        [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype=np.float32
+    )
+    expected = np.array([[0.4, 0.2], [-0.3, 0.0]], dtype=np.float32)
+    rotations = _to_backend_array(rotations_numpy, xnp)
+
+    result_same = gnm_deformation_rig.twist_angles(
+        rotations, _to_backend_array(axes_float32_numpy, xnp)
+    )
+    self.assertIs(enp.get_np_module(result_same), xnp)
+    self.assertEqual(result_same.dtype, rotations.dtype)
+    np.testing.assert_allclose(np.asarray(result_same), expected, atol=1e-6)
+
+    result_numpy_float32 = gnm_deformation_rig.twist_angles(
+        rotations, axes_float32_numpy
+    )
+    self.assertIs(enp.get_np_module(result_numpy_float32), xnp)
+    self.assertEqual(result_numpy_float32.dtype, rotations.dtype)
+    np.testing.assert_allclose(
+        np.asarray(result_numpy_float32), expected, atol=1e-6
+    )
+
+    result_mixed = gnm_deformation_rig.twist_angles(
+        rotations, axes_float32_numpy.astype(np.float64)
+    )
+    self.assertIs(enp.get_np_module(result_mixed), xnp)
+    self.assertEqual(result_mixed.dtype, expected_mixed_dtype)
+    np.testing.assert_allclose(np.asarray(result_mixed), expected, atol=1e-6)
+
+  def test_tensorflow_casts_axes_dtype_to_rotations_dtype(self) -> None:
+    rotations_float32 = tf.constant([[0.0, 0.0, 0.4]], dtype=tf.float32)
+    axes_float64_tensorflow = tf.constant([[0.0, 0.0, 1.0]], dtype=tf.float64)
+    result_float32 = gnm_deformation_rig.twist_angles(
+        rotations_float32, axes_float64_tensorflow
+    )
+    self.assertEqual(result_float32.dtype, tf.float32)
+    np.testing.assert_allclose(result_float32.numpy(), [0.4], atol=1e-6)
+
+    rotations_float64 = tf.constant([[0.0, 0.0, 0.4]], dtype=tf.float64)
+    axes_float32_numpy = np.array([[0.0, 0.0, 1.0]], dtype=np.float32)
+    result_float64 = gnm_deformation_rig.twist_angles(
+        rotations_float64, axes_float32_numpy
+    )
+    self.assertEqual(result_float64.dtype, tf.float64)
+    np.testing.assert_allclose(result_float64.numpy(), [0.4], atol=1e-12)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_inputs_are_not_modified(self, xnp: enp.NpModule) -> None:
+    rotations_original = np.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.5 * np.pi]],
+            [[0.7, -0.3, 0.4], [-0.5, 0.2, -0.8]],
+        ],
+        dtype=np.float32,
+    )
+    axes_original = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(np.float32)
+
+    rotations = _to_backend_array(rotations_original.copy(), xnp)
+    axes = _to_backend_array(axes_original.copy(), xnp)
+
+    _ = gnm_deformation_rig.twist_angles(rotations, axes)
+
+    np.testing.assert_array_equal(np.asarray(rotations), rotations_original)
+    np.testing.assert_array_equal(np.asarray(axes), axes_original)
 
 
 # Hand-built chain of four control joints along the world x-axis:
