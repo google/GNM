@@ -48,6 +48,7 @@ GNMMajorVersion = gnm_specs.GNMMajorVersion
 GNMVariant = gnm_specs.GNMVariant
 GNMBodyPart = gnm_specs.GNMBodyPart
 GNMLandmarksType = gnm_landmarks.GNMLandmarksType
+JointRotationFrame = gnm_xnp.JointRotationFrame
 
 GNMRemoteSource = gnm_specs.GNMRemoteSource
 
@@ -101,8 +102,11 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
     pose_correctives_regressor: Matrix for pose correctives, (9*J, 3*V).
     bone_aligned_template_joint_orientations: The bone-aligned rotations for
       each joint, (J, 3, 3). If they do not exist in the GNM npz, they are set
-      to the identity matrix. Note that these are not used to compute the GNM
-      joint and vertex positions.
+      to the identity matrix. Used to convert joint rotations when
+      `rotation_frame` is `JointRotationFrame.BONE_ALIGNED`.
+    rotation_frame: The `JointRotationFrame` in which posing methods interpret
+      input rotations: `BONE_ALIGNED` for GNM version >= v4 and `WORLD_ALIGNED`
+      otherwise.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
     joint_connections: The joint connections of the GNM rig.

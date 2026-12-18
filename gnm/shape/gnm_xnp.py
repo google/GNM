@@ -21,6 +21,7 @@ import collections
 from collections.abc import Mapping, Sequence
 import copy
 import dataclasses
+import enum
 import functools
 from typing import Any, Self
 
@@ -40,6 +41,17 @@ enpt = gnm_typing.enpt
 
 _NONZERO_THRESHOLD = 1e-4
 _EPSILON = 1e-8
+
+# Temporary: first GNM major version whose joint rotations are bone-aligned,
+# used until `rotation_frame` is stored directly in model `.npz` files.
+FIRST_BONE_ALIGNED_MAJOR_VERSION = 4
+
+
+class JointRotationFrame(enum.StrEnum):
+  """Coordinate frame in which GNM joint rotations are expressed."""
+
+  WORLD_ALIGNED = 'world_aligned'
+  BONE_ALIGNED = 'bone_aligned'
 
 
 @dataclasses.dataclass(frozen=False, kw_only=True, init=False)
@@ -91,8 +103,11 @@ class GNM(gnm_base.GNMBase):
     pose_correctives_regressor: Matrix for pose correctives, (9*J, 3*V).
     bone_aligned_template_joint_orientations: The bone-aligned rotations for
       each joint, (J, 3, 3). If they do not exist in the GNM npz, they are set
-      to the identity matrix. Note that these are not used to compute the GNM
-      joint and vertex positions.
+      to the identity matrix. Used to convert joint rotations when
+      `rotation_frame` is `JointRotationFrame.BONE_ALIGNED`.
+    rotation_frame: The `JointRotationFrame` in which posing methods interpret
+      input rotations: `BONE_ALIGNED` for GNM version >= v4 and `WORLD_ALIGNED`
+      otherwise.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
     joint_connections: The joint connections of the GNM rig.
@@ -332,8 +347,10 @@ class GNM(gnm_base.GNMBase):
         be used.
       expression: Expression coefficients, ([A1, ..., An], E). If None, zeros
         will be used.
-      rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3). If
-        None, zeros will be used.
+      rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
+        Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise. If None, zeros will be used.
       translation: Root-joint translation, ([A1, ..., An], 3). If None, zeros
         will be used.
 
@@ -407,8 +424,10 @@ class GNM(gnm_base.GNMBase):
         be used.
       expression: Expression coefficients, ([A1, ..., An], E). If None, zeros
         will be used.
-      rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3). If
-        None, zeros will be used.
+      rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
+        Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise. If None, zeros will be used.
       translation: Root-joint translation, ([A1, ..., An], 3). If None, zeros
         will be used.
 
@@ -450,13 +469,20 @@ class GNM(gnm_base.GNMBase):
       vertices: The vertices in the bind pose, ([A1, ..., An], V, 3).
       joints: The joints in the bind pose, ([A1, ..., An], J, 3).
       rotations: GNM joint rotations in axis-angle format, ([A1, ..., An], J,
-        3).
+        3). Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise.
       translation: GNM root translation, ([A1, ..., An], 3).
 
     Returns:
       The posed vertices after applying linear blend skinning about the input
       joints, ([A1, ..., An], V, 3).
     """
+    if self.rotation_frame is JointRotationFrame.BONE_ALIGNED:
+      # Checking the shape first keeps a size-1 joint axis from broadcasting
+      # silently in the conversion.
+      self._check_parameter_shapes(rotations=rotations)
+      rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
     return gnm_common.linear_blend_skinning(
         local_vertices=vertices,
         joint_positions=joints,
@@ -487,6 +513,18 @@ class GNM(gnm_base.GNMBase):
   def expression_dim(self) -> int:
     """The dimensionality of the linear expression basis E."""
     return self.expression_basis.shape[0]
+
+  @property
+  def rotation_frame(self) -> JointRotationFrame:
+    """Coordinate frame in which posing methods interpret input rotations.
+
+    Models of GNM major version >= `FIRST_BONE_ALIGNED_MAJOR_VERSION` (v4)
+    use `JointRotationFrame.BONE_ALIGNED`; earlier major versions use
+    `JointRotationFrame.WORLD_ALIGNED`.
+    """
+    if int(self.major_version.value) >= FIRST_BONE_ALIGNED_MAJOR_VERSION:
+      return JointRotationFrame.BONE_ALIGNED
+    return JointRotationFrame.WORLD_ALIGNED
 
   @functools.cached_property
   def edge_list(self) -> npt.NDArray[np.integer]:
@@ -639,10 +677,18 @@ class GNM(gnm_base.GNMBase):
 
     Args:
       rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
+        Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise.
 
     Returns:
       Pose correctives as vertex offsets, ([A1, ..., An], V, 3).
     """
+    if self.rotation_frame is JointRotationFrame.BONE_ALIGNED:
+      # Checking the shape first keeps a size-1 joint axis from broadcasting
+      # silently in the conversion.
+      self._check_parameter_shapes(rotations=rotations)
+      rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
     return gnm_common.compute_pose_correctives(
         rotations,
         self.pose_correctives_regressor,
@@ -663,11 +709,22 @@ class GNM(gnm_base.GNMBase):
     Args:
       joints: Joint locations in the bind pose, ([A1, ..., An], J, 3).
       rotations: Per-joint rotations as axis-angle, ([A1, ..., An], J, 3).
+        Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise.
       translation: The translation of the root joint, ([A1, ..., An], 3).
 
     Returns:
-      Local-to-world transforms of each joint, ([A1, ..., An], J, 4, 4).
+      World-space skinning transforms of each joint, ([A1, ..., An], J, 4, 4).
+      The 3x3 rotation blocks are always world-aligned (`R_world`, the identity
+      at rest), regardless of `rotation_frame`. Use `get_posed_joint_transforms`
+      for bone-aligned joint frames.
     """
+    if self.rotation_frame is JointRotationFrame.BONE_ALIGNED:
+      # Checking the shape first keeps a size-1 joint axis from broadcasting
+      # silently in the conversion.
+      self._check_parameter_shapes(rotations=rotations)
+      rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
     return gnm_common.joint_transforms_world(
         joints, rotations, translation, self.joint_parent_indices
     )
@@ -679,15 +736,23 @@ class GNM(gnm_base.GNMBase):
       rotations: enpt.FloatArray['A1 ... An J 3'],
       translation: enpt.FloatArray['A1 ... An 3'],
   ) -> enpt.FloatArray['A1 ... An J 4 4']:
-    """Gets the world-space transforms of each joint, ([A1, ..., An], J, 4, 4).
+    """Gets the posed transforms of each joint, ([A1, ..., An], J, 4, 4).
 
     Args:
       identity: Identity coefficients, ([A1, ..., An], I).
-      rotations: Joint rotations, ([A1, ..., An], J, 3).
+      rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
+        Interpreted as bone-aligned when `rotation_frame` is
+        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
+        otherwise.
       translation: Root-joint translation, ([A1, ..., An], 3).
 
     Returns:
-      Local-to-world joint transformations, ([A1, ..., An], J, 4, 4).
+      Posed joint transformations, ([A1, ..., An], J, 4, 4). When
+      `rotation_frame` is `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4)
+      and `bone_aligned_template_joint_orientations` is set, the 3x3 rotation
+      block of each joint transform is right-multiplied by its template bone
+      orientation (`R_world @ B_j`); otherwise returns the world-space skinning
+      transforms of `joint_transforms_world`.
     """
     self._check_parameter_shapes(
         identity=identity, rotations=rotations, translation=translation
@@ -695,11 +760,31 @@ class GNM(gnm_base.GNMBase):
     _check_batch_dims(
         identity=identity, rotations=rotations, translation=translation
     )
-    return self.joint_transforms_world(
+    # `joint_transforms_world` converts bone-aligned `rotations` itself and
+    # returns world-aligned rotation blocks.
+    world_transforms = self.joint_transforms_world(
         joints=self.joint_positions_bind_pose(identity),
         rotations=rotations,
         translation=translation,
     )
+    orientations = self.bone_aligned_template_joint_orientations
+    if (
+        self.rotation_frame is not JointRotationFrame.BONE_ALIGNED
+        or orientations is None
+    ):
+      return world_transforms
+    # Use the array module of the transforms rather than the one of the model,
+    # so that a NumPy model also handles JAX and TensorFlow inputs.
+    xnp = enp.get_np_module(world_transforms)
+    if enp.get_np_module(orientations) is not xnp:
+      orientations = xnp.asarray(orientations)
+    if orientations.dtype != world_transforms.dtype:
+      orientations = enp.compat.astype(orientations, world_transforms.dtype)
+    bone_aligned_rotations = world_transforms[..., :3, :3] @ orientations
+    top_rows = xnp.concatenate(
+        [bone_aligned_rotations, world_transforms[..., :3, 3:4]], axis=-1
+    )
+    return xnp.concatenate([top_rows, world_transforms[..., 3:4, :]], axis=-2)
 
   def bone_aligned_to_world_aligned_rotations(
       self, rotations: enpt.FloatArray['... J 3']
