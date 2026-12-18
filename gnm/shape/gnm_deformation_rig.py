@@ -26,9 +26,9 @@ Shape dimensions are denoted:
 * V: Number of mesh vertices.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import dataclasses
-from typing import Self
+from typing import Self, cast
 
 from etils import enp
 from gnm.shape import gnm_common
@@ -40,6 +40,71 @@ enpt = gnm_typing.enpt
 
 # Value of `DeformationRig.twist_driver_indices` for joints without twist.
 NO_TWIST_DRIVER = -1
+
+# Key prefix for flat dictionary entries representing a `DeformationRig`.
+KEY_PREFIX = 'deformation_rig/'
+
+_FLAT_FIELD_NAMES = (
+    'joint_names',
+    'skinning_weights',
+    'control_joint_indices',
+    'twist_driver_indices',
+    'twist_fractions',
+)
+_FLAT_KEYS = tuple(
+    f'{KEY_PREFIX}{field_name}' for field_name in _FLAT_FIELD_NAMES
+)
+_FLAT_KEY_SET = frozenset(_FLAT_KEYS)
+
+
+def _as_joint_names(value: object) -> tuple[str, ...]:
+  """Converts a 1D array or sequence of joint names into a tuple of `str`."""
+  if isinstance(value, (str, bytes)):
+    raise ValueError(
+        'joint_names must be a 1D array or sequence of strings, got'
+        f' {type(value).__name__}.'
+    )
+  if isinstance(value, np.ndarray) and value.ndim != 1:
+    raise ValueError(f'joint_names must be 1D, got shape {value.shape}.')
+  try:
+    # `tuple(...)` validates iterability at runtime, including `__getitem__`
+    # sequences and 0-D backend arrays whose `__iter__` raises `TypeError`.
+    names = tuple(cast(Iterable[object], value))
+  except TypeError as err:
+    raise ValueError(
+        'joint_names must be a 1D array or sequence of strings, got'
+        f' {type(value).__name__}.'
+    ) from err
+  if not all(isinstance(name, str) for name in names):
+    raise ValueError('joint_names entries must be strings.')
+  return tuple(str(name) for name in names)
+
+
+def _as_weights_on_xnp(
+    weights: object, xnp: enp.NpModule
+) -> enpt.FloatArray['D V']:
+  """Converts concrete `weights` to a float32 array of `xnp`.
+
+  Args:
+    weights: Values convertible to a float32 NumPy array. `None` is rejected.
+    xnp: Target array module.
+
+  Returns:
+    The weights as a float32 array of `xnp`.
+
+  Raises:
+    ValueError: If `weights` is `None` or cannot be converted to a float32
+      NumPy array.
+  """
+  if weights is None:
+    raise ValueError('skinning_weights must not be None.')
+  try:
+    weights_numpy = np.array(weights, dtype=np.float32, copy=True)
+  except (OverflowError, TypeError, ValueError) as err:
+    raise ValueError(
+        'skinning_weights could not be converted to a float32 NumPy array.'
+    ) from err
+  return xnp.asarray(weights_numpy, dtype=xnp.float32)
 
 
 def _as_owned_1d_array[ScalarT: np.generic](
@@ -312,6 +377,65 @@ class DeformationRig:
         twist_fractions=np.zeros(num_joints, dtype=np.float32),
     )
 
+  @classmethod
+  def from_flat_dict(
+      cls, flat: Mapping[str, object], xnp: enp.NpModule = np
+  ) -> Self:
+    """Builds a rig from a flat mapping containing the prefixed keys.
+
+    Keys that do not start with `KEY_PREFIX` are ignored so that a full GNM
+    model data dictionary can be passed directly. Construction runs through the
+    `DeformationRig` constructor, so all constructor checks apply.
+
+    Args:
+      flat: Mapping containing the five keys under `KEY_PREFIX`.
+      xnp: Target array module for `skinning_weights` (for example `numpy`,
+        `jax.numpy`, `enp.lazy.tnp`, or `torch`). Defaults to NumPy.
+
+    Returns:
+      A `DeformationRig` whose `joint_names` are a tuple of plain `str` and
+      whose `skinning_weights` are a float32 array of `xnp`.
+
+    Raises:
+      KeyError: If any of the five keys under `KEY_PREFIX` is missing.
+      ValueError: If `flat` contains an unknown key starting with `KEY_PREFIX`
+        or if the values do not form a valid `DeformationRig`.
+    """
+    unknown_keys = sorted(
+        key
+        for key in flat
+        if key.startswith(KEY_PREFIX) and key not in _FLAT_KEY_SET
+    )
+    if unknown_keys:
+      raise ValueError(
+          f'Unknown deformation rig keys: {", ".join(unknown_keys)}.'
+      )
+
+    missing_keys = [key for key in _FLAT_KEYS if key not in flat]
+    if missing_keys:
+      raise KeyError(
+          f'Missing deformation rig keys: {", ".join(missing_keys)}.'
+      )
+
+    joint_names = _as_joint_names(flat[f'{KEY_PREFIX}joint_names'])
+    skinning_weights = _as_weights_on_xnp(
+        flat[f'{KEY_PREFIX}skinning_weights'], xnp
+    )
+    return cls(
+        joint_names=joint_names,
+        skinning_weights=skinning_weights,
+        # `__init__` validates these fields at runtime via `_as_owned_1d_array`.
+        control_joint_indices=cast(
+            npt.ArrayLike, flat[f'{KEY_PREFIX}control_joint_indices']
+        ),
+        twist_driver_indices=cast(
+            npt.ArrayLike, flat[f'{KEY_PREFIX}twist_driver_indices']
+        ),
+        twist_fractions=cast(
+            npt.ArrayLike, flat[f'{KEY_PREFIX}twist_fractions']
+        ),
+    )
+
   @property
   def num_control_joints(self) -> int:
     """Number of control joints J."""
@@ -413,3 +537,36 @@ class DeformationRig:
     weights_numpy = gnm_common.to_numpy(self.skinning_weights, dtype=np.float32)
     weights = xnp.asarray(weights_numpy, dtype=xnp.float32)
     return dataclasses.replace(self, skinning_weights=weights)
+
+  def to_flat_dict(self) -> dict[str, npt.NDArray[np.generic]]:
+    """Returns the rig as a flat dictionary of prefixed NumPy arrays.
+
+    Every value is an owned NumPy copy suitable for `np.savez` and `np.load`
+    with `allow_pickle=False`: `joint_names` as a 1D Unicode string array of
+    shape (D,), `skinning_weights` as float32, `control_joint_indices` and
+    `twist_driver_indices` as int32, and `twist_fractions` as float32.
+
+    This reads `skinning_weights` and is intended for concrete weights only.
+    When `skinning_weights` is a PyTorch tensor, it is detached and moved to
+    the CPU before copying, leaving the rig and the tensor unchanged.
+
+    Returns:
+      A new dictionary with the five entries under `KEY_PREFIX`.
+    """
+    return {
+        f'{KEY_PREFIX}joint_names': np.array(
+            self.joint_names, dtype=np.str_, copy=True
+        ),
+        f'{KEY_PREFIX}skinning_weights': gnm_common.to_numpy(
+            self.skinning_weights, dtype=np.float32
+        ),
+        f'{KEY_PREFIX}control_joint_indices': np.array(
+            self.control_joint_indices, dtype=np.int32, copy=True
+        ),
+        f'{KEY_PREFIX}twist_driver_indices': np.array(
+            self.twist_driver_indices, dtype=np.int32, copy=True
+        ),
+        f'{KEY_PREFIX}twist_fractions': np.array(
+            self.twist_fractions, dtype=np.float32, copy=True
+        ),
+    }

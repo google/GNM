@@ -17,6 +17,7 @@
 from collections.abc import Callable
 import copy
 import dataclasses
+import io
 from typing import NoReturn
 
 from absl.testing import absltest
@@ -114,6 +115,12 @@ def _make_helper_rig(weights: object) -> gnm_deformation_rig.DeformationRig:
       control_joint_indices=_HELPER_CONTROL_INDICES,
       twist_driver_indices=_HELPER_TWIST_DRIVERS,
       twist_fractions=_HELPER_TWIST_FRACTIONS,
+  )
+
+
+def _make_identity_rig(weights: object) -> gnm_deformation_rig.DeformationRig:
+  return gnm_deformation_rig.DeformationRig.identity(
+      ('root', 'spine', 'arm'), weights
   )
 
 
@@ -618,6 +625,281 @@ class DeformationRigTest(parameterized.TestCase):
         rtol=1e-6,
         atol=1e-6,
     )
+
+  def test_key_prefix_has_expected_value(self) -> None:
+    self.assertEqual(gnm_deformation_rig.KEY_PREFIX, 'deformation_rig/')
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      rig_case=(
+          (_EXPECTED_COLLAPSED_NUMPY, _make_identity_rig),
+          (_HELPER_WEIGHTS_NUMPY, _make_helper_rig),
+      ),
+  )
+  def test_to_flat_dict_returns_copied_prefixed_numpy_arrays(
+      self,
+      xnp: enp.NpModule,
+      rig_case: tuple[
+          np.ndarray, Callable[[object], gnm_deformation_rig.DeformationRig]
+      ],
+  ) -> None:
+    expected_weights, make_rig = rig_case
+    rig = make_rig(_to_backend_array(expected_weights.copy(), xnp))
+
+    flat = rig.to_flat_dict()
+
+    prefix = gnm_deformation_rig.KEY_PREFIX
+    expected_keys = {
+        f'{prefix}joint_names',
+        f'{prefix}skinning_weights',
+        f'{prefix}control_joint_indices',
+        f'{prefix}twist_driver_indices',
+        f'{prefix}twist_fractions',
+    }
+    self.assertIsInstance(flat, dict)
+    self.assertEqual(set(flat.keys()), expected_keys)
+
+    num_joints = rig.num_deformation_joints
+    names_array = flat[f'{prefix}joint_names']
+    self.assertEqual(names_array.dtype.kind, 'U')
+    self.assertEqual(names_array.shape, (num_joints,))
+    self.assertEqual(tuple(str(name) for name in names_array), rig.joint_names)
+
+    weights_array = flat[f'{prefix}skinning_weights']
+    self.assertEqual(weights_array.dtype, np.float32)
+    self.assertEqual(weights_array.shape, expected_weights.shape)
+    np.testing.assert_array_equal(weights_array, expected_weights)
+
+    self.assertEqual(flat[f'{prefix}control_joint_indices'].dtype, np.int32)
+    self.assertEqual(
+        flat[f'{prefix}control_joint_indices'].shape, (num_joints,)
+    )
+    np.testing.assert_array_equal(
+        flat[f'{prefix}control_joint_indices'], rig.control_joint_indices
+    )
+    self.assertEqual(flat[f'{prefix}twist_driver_indices'].dtype, np.int32)
+    self.assertEqual(flat[f'{prefix}twist_driver_indices'].shape, (num_joints,))
+    np.testing.assert_array_equal(
+        flat[f'{prefix}twist_driver_indices'], rig.twist_driver_indices
+    )
+    self.assertEqual(flat[f'{prefix}twist_fractions'].dtype, np.float32)
+    self.assertEqual(flat[f'{prefix}twist_fractions'].shape, (num_joints,))
+    np.testing.assert_array_equal(
+        flat[f'{prefix}twist_fractions'], rig.twist_fractions
+    )
+
+    expected_control_joint_indices = rig.control_joint_indices.copy()
+    expected_twist_driver_indices = rig.twist_driver_indices.copy()
+    expected_twist_fractions = rig.twist_fractions.copy()
+
+    # Mutating the flat dictionary does not affect the rig.
+    flat[f'{prefix}skinning_weights'][:] = 99.0
+    flat[f'{prefix}control_joint_indices'][:] = 99
+    flat[f'{prefix}twist_driver_indices'][:] = 99
+    flat[f'{prefix}twist_fractions'][:] = 99.0
+    np.testing.assert_array_equal(
+        np.asarray(rig.skinning_weights), expected_weights
+    )
+    np.testing.assert_array_equal(
+        rig.control_joint_indices, expected_control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, expected_twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        rig.twist_fractions, expected_twist_fractions
+    )
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      rig_case=(
+          (_EXPECTED_COLLAPSED_NUMPY, _make_identity_rig),
+          (_HELPER_WEIGHTS_NUMPY, _make_helper_rig),
+      ),
+  )
+  def test_flat_dict_npz_round_trip_without_pickle_restores_rig(
+      self,
+      xnp: enp.NpModule,
+      rig_case: tuple[
+          np.ndarray, Callable[[object], gnm_deformation_rig.DeformationRig]
+      ],
+  ) -> None:
+    expected_weights, make_rig = rig_case
+    rig = make_rig(_to_backend_array(expected_weights, xnp))
+
+    buffer = io.BytesIO()
+    np.savez(buffer, allow_pickle=False, **rig.to_flat_dict())
+    buffer.seek(0)
+
+    with np.load(buffer, allow_pickle=False) as loaded_npz:
+      restored = gnm_deformation_rig.DeformationRig.from_flat_dict(
+          loaded_npz, xnp=xnp
+      )
+
+    self.assertIsInstance(restored.joint_names, tuple)
+    self.assertEqual(restored.joint_names, rig.joint_names)
+    self.assertEqual(
+        [type(name) for name in restored.joint_names],
+        [str] * len(restored.joint_names),
+    )
+    self.assertIs(enp.get_np_module(restored.skinning_weights), xnp)
+    self.assertEqual(restored.skinning_weights.dtype, xnp.float32)
+    np.testing.assert_array_equal(
+        np.asarray(restored.skinning_weights),
+        np.asarray(rig.skinning_weights, dtype=np.float32),
+    )
+    np.testing.assert_array_equal(
+        restored.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        restored.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(restored.twist_fractions, rig.twist_fractions)
+
+  def test_empty_identity_rig_npz_round_trip_restores_empty_rig(
+      self,
+  ) -> None:
+    rig = gnm_deformation_rig.DeformationRig.identity(
+        (), np.zeros((0, 4), dtype=np.float32)
+    )
+    buffer = io.BytesIO()
+    np.savez(buffer, allow_pickle=False, **rig.to_flat_dict())
+    buffer.seek(0)
+    with np.load(buffer, allow_pickle=False) as loaded:
+      restored = gnm_deformation_rig.DeformationRig.from_flat_dict(loaded)
+    self.assertEqual(restored.joint_names, ())
+    self.assertEqual(restored.skinning_weights.shape, (0, 4))
+
+  @parameterized.product(
+      source_xnp=_XNP_MODULES,
+      target_xnp=_XNP_MODULES,
+  )
+  def test_flat_dict_round_trip_converts_weights_across_backends(
+      self, source_xnp: enp.NpModule, target_xnp: enp.NpModule
+  ) -> None:
+    is_source_jax = enp.lazy.is_jax_xnp(source_xnp)
+    source_dtype = source_xnp.float16 if is_source_jax else source_xnp.float64
+    rig = _make_helper_rig(
+        _to_backend_array(_HELPER_WEIGHTS_NUMPY, source_xnp, dtype=source_dtype)
+    )
+
+    restored = gnm_deformation_rig.DeformationRig.from_flat_dict(
+        rig.to_flat_dict(), xnp=target_xnp
+    )
+
+    self.assertIsNot(restored, rig)
+    self.assertEqual(restored.joint_names, rig.joint_names)
+    self.assertIs(enp.get_np_module(restored.skinning_weights), target_xnp)
+    self.assertEqual(restored.skinning_weights.dtype, target_xnp.float32)
+    tolerance = 1e-3 if is_source_jax else 1e-6
+    np.testing.assert_allclose(
+        np.asarray(restored.skinning_weights),
+        _HELPER_WEIGHTS_NUMPY,
+        rtol=tolerance,
+        atol=tolerance,
+    )
+    np.testing.assert_array_equal(
+        restored.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        restored.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(restored.twist_fractions, rig.twist_fractions)
+
+  def test_from_flat_dict_ignores_unrelated_keys_and_defaults_to_numpy(
+      self,
+  ) -> None:
+    flat = _make_helper_rig(_HELPER_WEIGHTS_NUMPY).to_flat_dict()
+    model_dict: dict[str, object] = {
+        'joint_names': ['root', 'spine', 'arm'],
+        'deformation_rig_without_slash': np.array([1, 2, 3]),
+        **flat,
+    }
+    restored = gnm_deformation_rig.DeformationRig.from_flat_dict(model_dict)
+
+    self.assertEqual(restored.joint_names, _HELPER_JOINT_NAMES)
+    self.assertEqual(
+        [type(name) for name in restored.joint_names],
+        [str] * len(restored.joint_names),
+    )
+    self.assertIs(enp.get_np_module(restored.skinning_weights), np)
+    self.assertEqual(restored.skinning_weights.dtype, np.float32)
+    flat[f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'][:] = -5.0
+    np.testing.assert_array_equal(
+        restored.skinning_weights, _HELPER_WEIGHTS_NUMPY
+    )
+
+  @parameterized.named_parameters(
+      ('missing_joint_names', 'joint_names'),
+      ('missing_skinning_weights', 'skinning_weights'),
+      ('missing_control_joint_indices', 'control_joint_indices'),
+      ('missing_twist_driver_indices', 'twist_driver_indices'),
+      ('missing_twist_fractions', 'twist_fractions'),
+  )
+  def test_from_flat_dict_missing_key_raises(self, missing_field: str) -> None:
+    flat = _make_helper_rig(_HELPER_WEIGHTS_NUMPY).to_flat_dict()
+    missing_key = f'{gnm_deformation_rig.KEY_PREFIX}{missing_field}'
+    del flat[missing_key]
+
+    with self.assertRaisesRegex(KeyError, missing_key):
+      gnm_deformation_rig.DeformationRig.from_flat_dict(flat)
+
+  def test_from_flat_dict_empty_mapping_names_all_missing_keys(self) -> None:
+    with self.assertRaisesRegex(KeyError, 'Missing') as context:
+      gnm_deformation_rig.DeformationRig.from_flat_dict({})
+    message = str(context.exception)
+    prefix = gnm_deformation_rig.KEY_PREFIX
+    for field_name in (
+        'joint_names',
+        'skinning_weights',
+        'control_joint_indices',
+        'twist_driver_indices',
+        'twist_fractions',
+    ):
+      self.assertIn(f'{prefix}{field_name}', message)
+
+  def test_from_flat_dict_unknown_prefixed_key_raises(self) -> None:
+    extra_key = f'{gnm_deformation_rig.KEY_PREFIX}unexpected_field'
+    full_with_extra = _make_helper_rig(_HELPER_WEIGHTS_NUMPY).to_flat_dict()
+    full_with_extra[extra_key] = np.array([1], dtype=np.int32)
+
+    with self.assertRaisesRegex(ValueError, extra_key):
+      gnm_deformation_rig.DeformationRig.from_flat_dict(full_with_extra)
+    with self.assertRaisesRegex(ValueError, extra_key):
+      gnm_deformation_rig.DeformationRig.from_flat_dict(
+          {extra_key: np.array([1])}
+      )
+
+  @parameterized.named_parameters(
+      ('joint_names_2d', 'joint_names', np.array([['a', 'b']], dtype=np.str_)),
+      ('joint_names_0d', 'joint_names', np.array('a', dtype=np.str_)),
+      ('joint_names_bare_str', 'joint_names', 'abcdef'),
+      ('joint_names_non_iterable', 'joint_names', 123),
+      ('joint_names_0d_tensor', 'joint_names', torch.tensor(0)),
+      ('joint_names_non_str', 'joint_names', np.arange(6, dtype=np.int32)),
+      ('skinning_weights_none', 'skinning_weights', None),
+      ('skinning_weights_overflow', 'skinning_weights', [[10**400, 0.0]]),
+      (
+          'skinning_weights_wrong_rows',
+          'skinning_weights',
+          np.ones((5, 4), dtype=np.float32),
+      ),
+      (
+          'control_out_of_order',
+          'control_joint_indices',
+          np.array([0, 2, 1, 1, 1, 2], dtype=np.int32),
+      ),
+  )
+  def test_from_flat_dict_invalid_field_raises(
+      self, override_field: str, override_value: object
+  ) -> None:
+    flat: dict[str, object] = {
+        **_make_helper_rig(_HELPER_WEIGHTS_NUMPY).to_flat_dict()
+    }
+    flat[f'{gnm_deformation_rig.KEY_PREFIX}{override_field}'] = override_value
+
+    with self.assertRaisesRegex(ValueError, override_field):
+      gnm_deformation_rig.DeformationRig.from_flat_dict(flat)
 
 
 if __name__ == '__main__':
