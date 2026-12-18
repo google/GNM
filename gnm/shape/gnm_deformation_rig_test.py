@@ -2649,6 +2649,15 @@ def _rotation_matrix_x(angle: float) -> np.ndarray:
   )
 
 
+def _rotation_matrix_y(angle: float) -> np.ndarray:
+  cosine = np.cos(angle)
+  sine = np.sin(angle)
+  return np.array(
+      [[cosine, 0.0, sine], [0.0, 1.0, 0.0], [-sine, 0.0, cosine]],
+      dtype=np.float32,
+  )
+
+
 def _make_transform(
     rotation_matrix: np.ndarray, translation: npt.ArrayLike
 ) -> np.ndarray:
@@ -2978,6 +2987,289 @@ class DeformationTransformsTest(parameterized.TestCase):
       np.testing.assert_allclose(
           np.asarray(output)[sample_index], np.asarray(single), atol=1e-6
       )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_twist_right_multiplies_parent_rotation_and_keeps_translation(
+      self, xnp: enp.NpModule
+  ) -> None:
+    rig = _make_chain_rig()
+    rotations_numpy = np.zeros((len(_CHAIN_CONTROL_NAMES), 3), dtype=np.float32)
+    rotations_numpy[_ROOT] = [0.0, _QUARTER_TURN, 0.0]
+    rotations_numpy[_END] = [_QUARTER_TURN, 0.0, 0.0]
+    translation_numpy = np.array([1.5, -2.0, 0.5], dtype=np.float32)
+    control_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=_CHAIN_JOINT_POSITIONS,
+        rotations=rotations_numpy,
+        translation=translation_numpy,
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        _to_backend_array(control_transforms_numpy, xnp),
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(_CHAIN_ORIENTATIONS, xnp),
+        rig,
+    )
+
+    expected_lower_twist = _make_transform(
+        _rotation_matrix_y(_QUARTER_TURN)
+        @ _rotation_matrix_x(0.5 * _QUARTER_TURN),
+        [1.5, -2.0, -2.5],
+    )
+    np.testing.assert_allclose(
+        np.asarray(result)[_CHAIN_DEFORMATION_NAMES.index('lower_twist')],
+        expected_lower_twist,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_non_axis_aligned_bone_orientation_uses_followed_joint_axis(
+      self, xnp: enp.NpModule
+  ) -> None:
+    bone_axis = np.array([1.0, 2.0, -2.0], dtype=np.float32) / 3.0
+    orthogonal_x = np.array([2.0, -1.0, 0.0], dtype=np.float32) / np.sqrt(5.0)
+    orthogonal_y = np.cross(bone_axis, orthogonal_x)
+    tilted_orientation = np.stack(
+        [orthogonal_x, orthogonal_y, bone_axis], axis=-1
+    ).astype(np.float32)
+    orientations = np.tile(
+        np.eye(3, dtype=np.float32), (len(_CHAIN_CONTROL_NAMES), 1, 1)
+    )
+    orientations[_LOWER] = tilted_orientation
+
+    rig = gnm_deformation_rig.DeformationRig(
+        joint_names=(*_CHAIN_CONTROL_NAMES, 'lower_twist'),
+        skinning_weights=np.zeros((5, 2), dtype=np.float32),
+        control_joint_indices=(_ROOT, _UPPER, _LOWER, _END, _LOWER),
+        twist_driver_indices=(
+            gnm_deformation_rig.NO_TWIST_DRIVER,
+            gnm_deformation_rig.NO_TWIST_DRIVER,
+            gnm_deformation_rig.NO_TWIST_DRIVER,
+            gnm_deformation_rig.NO_TWIST_DRIVER,
+            _END,
+        ),
+        twist_fractions=(0.0, 0.0, 0.0, 0.0, 0.25),
+    )
+    rotations_numpy = _single_joint_rotations(_END, 0.8 * bone_axis)
+    control_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=_CHAIN_JOINT_POSITIONS,
+        rotations=rotations_numpy,
+        translation=np.zeros((3,), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        _to_backend_array(control_transforms_numpy, xnp),
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(orientations, xnp),
+        rig,
+    )
+
+    expected_rotation = gnm_common.axis_angle_to_rotation_matrix(
+        (0.25 * 0.8 * bone_axis).astype(np.float32)
+    )
+    expected_lower_twist = _make_transform(expected_rotation, [3.0, 0.0, 0.0])
+    np.testing.assert_allclose(
+        np.asarray(result)[4], expected_lower_twist, atol=1e-6
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_all_rows_driven_control_rig_matches_hand_calculated_transforms(
+      self, xnp: enp.NpModule
+  ) -> None:
+    rig = gnm_deformation_rig.DeformationRig(
+        joint_names=_CHAIN_CONTROL_NAMES,
+        skinning_weights=_UntouchedWeights(),
+        control_joint_indices=(_ROOT, _UPPER, _LOWER, _END),
+        twist_driver_indices=(_ROOT, _UPPER, _END, _END),
+        twist_fractions=(1.0, 0.0, 0.5, 1.0),
+    )
+    rotations_numpy = np.zeros((len(_CHAIN_CONTROL_NAMES), 3), dtype=np.float32)
+    rotations_numpy[_UPPER] = [_QUARTER_TURN, 0.0, 0.0]
+    rotations_numpy[_END] = [_QUARTER_TURN, 0.0, 0.0]
+    control_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=_CHAIN_JOINT_POSITIONS,
+        rotations=rotations_numpy,
+        translation=np.zeros((3,), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        _to_backend_array(control_transforms_numpy, xnp),
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(_CHAIN_ORIENTATIONS, xnp),
+        rig,
+    )
+
+    expected = np.stack(
+        [
+            _make_transform(np.eye(3, dtype=np.float32), [0.0, 0.0, 0.0]),
+            _make_transform(np.eye(3, dtype=np.float32), [1.0, 0.0, 0.0]),
+            _make_transform(
+                _rotation_matrix_x(1.5 * _QUARTER_TURN), [3.0, 0.0, 0.0]
+            ),
+            _make_transform(
+                _rotation_matrix_x(2.0 * _QUARTER_TURN), [5.0, 0.0, 0.0]
+            ),
+        ],
+        axis=0,
+    )
+    self.assertEqual(tuple(result.shape), (4, 4, 4))
+    np.testing.assert_allclose(np.asarray(result), expected, atol=1e-6)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_helper_rig_without_driver_gathers_and_accepts_none_orientations(
+      self, xnp: enp.NpModule
+  ) -> None:
+    rig = _make_chain_rig().without_twist()
+    control_transforms_numpy, rotations_numpy, _ = _random_chain_pose(seed=2)
+    control_transforms = _to_backend_array(control_transforms_numpy, xnp)
+    rotations = _to_backend_array(rotations_numpy, xnp)
+    expected = control_transforms_numpy[rig.control_joint_indices]
+
+    result_with_orientations = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            control_transforms,
+            rotations,
+            _to_backend_array(_CHAIN_ORIENTATIONS, xnp),
+            rig,
+        )
+    )
+    result_none_orientations = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            control_transforms,
+            rotations,
+            None,
+            rig,
+        )
+    )
+
+    for result in (result_with_orientations, result_none_orientations):
+      self.assertIs(enp.get_np_module(result), xnp)
+      self.assertEqual(result.dtype, control_transforms.dtype)
+      self.assertEqual(tuple(result.shape), expected.shape)
+      np.testing.assert_array_equal(np.asarray(result), expected)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_preserves_backend_and_dtype_with_backend_and_numpy_orientations(
+      self, xnp: enp.NpModule
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=4, batch_shape=(2,)
+    )
+    transforms_float32 = _to_backend_array(transforms_numpy, xnp)
+    rotations_float32 = _to_backend_array(rotations_numpy, xnp)
+
+    result_same = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_float32,
+        rotations_float32,
+        _to_backend_array(_CHAIN_ORIENTATIONS, xnp),
+        rig,
+    )
+    self.assertIs(enp.get_np_module(result_same), xnp)
+    self.assertEqual(result_same.dtype, transforms_float32.dtype)
+
+    result_numpy_float32 = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_float32,
+            rotations_float32,
+            _CHAIN_ORIENTATIONS,
+            rig,
+        )
+    )
+    self.assertIs(enp.get_np_module(result_numpy_float32), xnp)
+    self.assertEqual(result_numpy_float32.dtype, transforms_float32.dtype)
+    np.testing.assert_allclose(
+        np.asarray(result_numpy_float32), np.asarray(result_same), atol=1e-6
+    )
+
+    result_numpy_float64_orientations = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_float32,
+            rotations_float32,
+            _CHAIN_ORIENTATIONS.astype(np.float64),
+            rig,
+        )
+    )
+    self.assertIs(enp.get_np_module(result_numpy_float64_orientations), xnp)
+    self.assertEqual(
+        result_numpy_float64_orientations.dtype, transforms_float32.dtype
+    )
+    np.testing.assert_allclose(
+        np.asarray(result_numpy_float64_orientations),
+        np.asarray(result_same),
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(
+      ('numpy', np, np.float64),
+      ('tensorflow', enp.lazy.tnp, tf.float64),
+      ('pytorch', enp.lazy.torch, torch.float64),
+  )
+  def test_float64_inputs_preserve_dtype(
+      self, xnp: enp.NpModule, float64_dtype: npt.DTypeLike | torch.dtype
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=4, batch_shape=(2,)
+    )
+    expected_float32 = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_numpy, rotations_numpy, _CHAIN_ORIENTATIONS, rig
+    )
+    transforms_float64 = _to_backend_array(
+        transforms_numpy.astype(np.float64), xnp, dtype=float64_dtype
+    )
+    rotations_float64 = _to_backend_array(
+        rotations_numpy.astype(np.float64), xnp, dtype=float64_dtype
+    )
+
+    result_float64 = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_float64,
+        rotations_float64,
+        _CHAIN_ORIENTATIONS,
+        rig,
+    )
+    self.assertIs(enp.get_np_module(result_float64), xnp)
+    self.assertEqual(result_float64.dtype, float64_dtype)
+    np.testing.assert_allclose(
+        np.asarray(result_float64), expected_float32, atol=1e-6
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_inputs_are_not_modified(self, xnp: enp.NpModule) -> None:
+    rig = _make_chain_rig()
+    transforms_original, rotations_original, _ = _random_chain_pose(
+        seed=50, batch_shape=(2,)
+    )
+    orientations_original = _CHAIN_ORIENTATIONS.copy()
+    control_indices_original = rig.control_joint_indices.copy()
+    driver_indices_original = rig.twist_driver_indices.copy()
+    fractions_original = rig.twist_fractions.copy()
+
+    transforms = _to_backend_array(transforms_original.copy(), xnp)
+    rotations = _to_backend_array(rotations_original.copy(), xnp)
+    orientations = _to_backend_array(orientations_original.copy(), xnp)
+
+    _ = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, orientations, rig
+    )
+    _ = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, None, rig.without_twist()
+    )
+
+    np.testing.assert_array_equal(np.asarray(transforms), transforms_original)
+    np.testing.assert_array_equal(np.asarray(rotations), rotations_original)
+    np.testing.assert_array_equal(
+        np.asarray(orientations), orientations_original
+    )
+    np.testing.assert_array_equal(
+        rig.control_joint_indices, control_indices_original
+    )
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, driver_indices_original
+    )
+    np.testing.assert_array_equal(rig.twist_fractions, fractions_original)
 
 
 if __name__ == '__main__':
