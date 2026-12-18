@@ -27,6 +27,7 @@ from absl.testing import parameterized
 from etils import enp
 from gnm.shape import gnm_common
 import jax
+import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import tensorflow as tf
@@ -857,6 +858,106 @@ class ToNumpyTest(parameterized.TestCase):
     with self.assertRaisesRegex(OverflowError, 'too large|too big'):
       gnm_common.to_numpy(np.array([2**100], dtype=object), dtype=np.int64)
 
+  def test_jax_jit_tracer_raises_tracer_array_conversion_error(self) -> None:
+    @jax.jit
+    def call_to_numpy_on_tracer(tracer):
+      return gnm_common.to_numpy(tracer)
+
+    sample_jax = jnp.array([1.0, 2.0], dtype=jnp.float32)
+    with self.assertRaisesRegex(
+        jax.errors.TracerArrayConversionError, 'Tracer'
+    ):
+      call_to_numpy_on_tracer(sample_jax)
+
+  def test_tensorflow_symbolic_tensor_raises_not_implemented_error(
+      self,
+  ) -> None:
+    @tf.function
+    def call_to_numpy_on_symbolic(tensor):
+      return gnm_common.to_numpy(tensor)
+
+    sample_tensorflow = tf.constant([1.0, 2.0], dtype=tf.float32)
+    with self.assertRaisesRegex(NotImplementedError, 'numpy|Cannot convert'):
+      call_to_numpy_on_symbolic(sample_tensorflow)
+
+  def test_tensorflow_variable_returns_isolated_numpy_copy(self) -> None:
+    original = np.array([[1.5, -2.5], [0.5, 4.0]], dtype=np.float32)
+    variable = tf.Variable(original.copy(), dtype=tf.float32)
+
+    result_default = gnm_common.to_numpy(variable)
+    direct_default = np.array(variable, dtype=None, copy=True)
+    self.assertIsInstance(result_default, np.ndarray)
+    self.assertEqual(result_default.dtype, direct_default.dtype)
+    self.assertEqual(result_default.shape, direct_default.shape)
+    np.testing.assert_array_equal(result_default, direct_default)
+
+    result_float64 = gnm_common.to_numpy(variable, dtype=np.float64)
+    direct_float64 = np.array(variable, dtype=np.float64, copy=True)
+    self.assertEqual(result_float64.dtype, np.dtype(np.float64))
+    np.testing.assert_array_equal(result_float64, direct_float64)
+
+    result_default[0, 0] = -100.0
+    np.testing.assert_array_equal(variable.numpy(), original)
+
+    variable.assign(np.zeros_like(original))
+    np.testing.assert_array_equal(result_float64, direct_float64)
+
+  def test_pytorch_requires_grad_and_view_return_isolated_numpy_copies(
+      self,
+  ) -> None:
+    original = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    leaf_tensor = torch.tensor(
+        original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    non_leaf_tensor = leaf_tensor * 2.0
+    transposed_view = leaf_tensor.T
+
+    leaf_numpy = gnm_common.to_numpy(leaf_tensor)
+    self.assertIsInstance(leaf_numpy, np.ndarray)
+    self.assertEqual(leaf_numpy.dtype, np.dtype(np.float32))
+    self.assertEqual(leaf_numpy.shape, original.shape)
+    np.testing.assert_array_equal(leaf_numpy, original)
+    self.assertTrue(leaf_tensor.requires_grad)
+
+    leaf_numpy[0, 0] = 999.0
+    np.testing.assert_array_equal(leaf_tensor.detach().numpy(), original)
+    self.assertTrue(leaf_tensor.requires_grad)
+
+    non_leaf_float64 = gnm_common.to_numpy(non_leaf_tensor, dtype=np.float64)
+    self.assertEqual(non_leaf_float64.dtype, np.dtype(np.float64))
+    np.testing.assert_array_equal(
+        non_leaf_float64, (original * 2.0).astype(np.float64)
+    )
+    self.assertTrue(non_leaf_tensor.requires_grad)
+
+    transposed_numpy = gnm_common.to_numpy(transposed_view)
+    self.assertEqual(transposed_numpy.shape, (3, 2))
+    np.testing.assert_array_equal(transposed_numpy, original.T)
+    self.assertTrue(transposed_view.requires_grad)
+
+  def test_pytorch_cuda_tensor_returns_isolated_cpu_numpy_copy(self) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    original = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
+    cuda_tensor = torch.tensor(
+        original.copy(), dtype=torch.float32, device='cuda', requires_grad=True
+    )
+
+    result_default = gnm_common.to_numpy(cuda_tensor)
+    result_float64 = gnm_common.to_numpy(cuda_tensor, dtype=np.float64)
+
+    self.assertIsInstance(result_default, np.ndarray)
+    self.assertEqual(result_default.dtype, np.dtype(np.float32))
+    np.testing.assert_array_equal(result_default, original)
+    self.assertEqual(result_float64.dtype, np.dtype(np.float64))
+    np.testing.assert_array_equal(result_float64, original.astype(np.float64))
+
+    result_default[0, 0] = 999.0
+    self.assertEqual(cuda_tensor.device.type, 'cuda')
+    self.assertTrue(cuda_tensor.requires_grad)
+    np.testing.assert_array_equal(cuda_tensor.detach().cpu().numpy(), original)
+
 
 class AsarrayLikeTest(parameterized.TestCase):
   """Tests for asarray_like."""
@@ -977,6 +1078,206 @@ class AsarrayLikeTest(parameterized.TestCase):
     reference = torch.zeros((1,), dtype=torch.float32)
     with self.assertRaisesRegex(KeyError, r"dtype\('<U'\)"):
       gnm_common.asarray_like(['a'], reference, dtype=np.str_)
+
+  def test_tensorflow_variable_reference_matches_backend_and_dtype(
+      self,
+  ) -> None:
+    variable_float32 = tf.Variable(np.ones((4, 3), dtype=np.float32))
+    variable_float64 = tf.Variable(np.ones((4, 3), dtype=np.float64))
+
+    values_float32 = gnm_common.asarray_like([1.0, 2.0], variable_float32)
+    self.assertIs(enp.get_np_module(values_float32), enp.lazy.tnp)
+    self.assertEqual(values_float32.dtype, tf.float32)
+    np.testing.assert_array_equal(
+        values_float32.numpy(), np.array([1.0, 2.0], dtype=np.float32)
+    )
+
+    values_float64 = gnm_common.asarray_like(1.0, variable_float64)
+    self.assertIs(enp.get_np_module(values_float64), enp.lazy.tnp)
+    self.assertEqual(values_float64.dtype, tf.float64)
+    np.testing.assert_array_equal(values_float64.numpy(), np.float64(1.0))
+
+    indices = gnm_common.asarray_like([2, 0], variable_float32, dtype=np.int32)
+    self.assertEqual(indices.dtype, tf.int32)
+    taken = gnm_common.take(variable_float32, indices, axis=0)
+    self.assertEqual(tuple(taken.shape), (2, 3))
+
+  def test_pytorch_device_memory_isolation_and_no_grad(self) -> None:
+    reference = torch.zeros((2, 3), dtype=torch.float32, requires_grad=True)
+    values = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    original_values = values.copy()
+
+    result = gnm_common.asarray_like(values, reference)
+
+    self.assertIsInstance(result, torch.Tensor)
+    self.assertEqual(result.device, reference.device)
+    self.assertEqual(result.dtype, torch.float32)
+    self.assertFalse(result.requires_grad)
+    self.assertTrue(reference.requires_grad)
+    np.testing.assert_array_equal(result.numpy(), original_values)
+
+    result[0] = 999.0
+    np.testing.assert_array_equal(values, original_values)
+
+    values[1] = -999.0
+    self.assertEqual(float(result[1]), 2.0)
+
+    indices_numpy = np.array([2, 0, 1], dtype=np.int32)
+    original_indices = indices_numpy.copy()
+    indices_tensor = gnm_common.asarray_like(
+        indices_numpy, reference, dtype=np.int32
+    )
+    self.assertEqual(indices_tensor.device, reference.device)
+    self.assertEqual(indices_tensor.dtype, torch.int32)
+    self.assertFalse(indices_tensor.requires_grad)
+    indices_tensor[0] = 99
+    np.testing.assert_array_equal(indices_numpy, original_indices)
+
+    readonly_values = original_values.copy()
+    readonly_values.setflags(write=False)
+    from_readonly = gnm_common.asarray_like(readonly_values, reference)
+    self.assertFalse(from_readonly.requires_grad)
+    np.testing.assert_array_equal(from_readonly.numpy(), original_values)
+
+    negative_stride_values = original_values[::-1]
+    from_negative_stride = gnm_common.asarray_like(
+        negative_stride_values, reference
+    )
+    self.assertFalse(from_negative_stride.requires_grad)
+    np.testing.assert_array_equal(
+        from_negative_stride.numpy(), original_values[::-1]
+    )
+
+  def test_numpy_matches_np_asarray_without_extra_copy(self) -> None:
+    reference = np.zeros((2,), dtype=np.float32)
+    values = np.array([1.0, 2.0], dtype=np.float32)
+    result = gnm_common.asarray_like(values, reference)
+    direct = np.asarray(values, dtype=np.float32)
+    self.assertIs(result, direct)
+    self.assertIs(result, values)
+
+  def test_inside_jax_jit_traces_and_differentiates(self) -> None:
+    indices_numpy = np.array([2, 0, 1], dtype=np.int32)
+    scale_numpy = np.array([0.5, 1.5, -2.0], dtype=np.float32)
+
+    @jax.jit
+    def traced_compute(reference_array):
+      one = gnm_common.asarray_like(1.0, reference_array)
+      scales = gnm_common.asarray_like(scale_numpy, reference_array)
+      indices = gnm_common.asarray_like(
+          indices_numpy, reference_array, dtype=np.int32
+      )
+      gathered = gnm_common.take(reference_array, indices, axis=0)
+      return gathered * scales[:, None] + one
+
+    input_array = jnp.arange(9, dtype=jnp.float32).reshape(3, 3)
+    result = traced_compute(input_array)
+    expected = (
+        np.take(np.asarray(input_array), indices_numpy, axis=0)
+        * scale_numpy[:, None]
+        + 1.0
+    )
+
+    self.assertIs(enp.get_np_module(result), jnp)
+    self.assertEqual(result.dtype, jnp.float32)
+    np.testing.assert_allclose(np.asarray(result), expected, atol=1e-6)
+
+    gradient = jax.jit(jax.grad(lambda value: jnp.sum(traced_compute(value))))(
+        input_array
+    )
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient))))
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_inside_tf_function_without_autograph_warnings(
+      self, jit_compile: bool
+  ) -> None:
+    indices_numpy = np.array([2, 0, 1], dtype=np.int32)
+    scale_numpy = np.array([0.5, 1.5, -2.0], dtype=np.float32)
+    variable = tf.Variable(
+        np.arange(6, dtype=np.float32).reshape(3, 2), dtype=tf.float32
+    )
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[tf.TensorSpec([None, 3, 2], tf.float32)],
+    )
+    def traced_compute(reference_array):
+      with tf.GradientTape() as tape:
+        tape.watch(reference_array)
+        one = gnm_common.asarray_like(1.0, reference_array)
+        scales = gnm_common.asarray_like(scale_numpy, reference_array)
+        indices = gnm_common.asarray_like(
+            indices_numpy, reference_array, dtype=np.int32
+        )
+        gathered = gnm_common.take(reference_array, indices, axis=-2)
+        output = gathered * scales[:, None] + one
+        loss = tf.reduce_sum(output)
+      return output, tape.gradient(loss, reference_array)
+
+    @tf.function(jit_compile=jit_compile)
+    def traced_variable_compute():
+      indices = gnm_common.asarray_like(indices_numpy, variable, dtype=np.int32)
+      scales = gnm_common.asarray_like(scale_numpy, variable)
+      return gnm_common.take(variable, indices, axis=0) * scales[:, None]
+
+    input_numpy = np.arange(12, dtype=np.float32).reshape(2, 3, 2)
+    input_tensor = tf.constant(input_numpy, dtype=tf.float32)
+
+    with self.assertNoLogs(level='WARNING'):
+      output, gradient = traced_compute(input_tensor)
+      variable_output = traced_variable_compute()
+
+    expected = (
+        np.take(input_numpy, indices_numpy, axis=-2) * scale_numpy[:, None]
+        + 1.0
+    )
+    self.assertIs(enp.get_np_module(output), enp.lazy.tnp)
+    self.assertEqual(output.dtype, tf.float32)
+    np.testing.assert_allclose(output.numpy(), expected, atol=1e-6)
+    self.assertIsNotNone(gradient)
+    self.assertTrue(np.all(np.isfinite(gradient.numpy())))
+
+    expected_variable = (
+        np.take(np.arange(6, dtype=np.float32).reshape(3, 2), indices_numpy, 0)
+        * scale_numpy[:, None]
+    )
+    self.assertEqual(variable_output.dtype, tf.float32)
+    np.testing.assert_allclose(
+        variable_output.numpy(), expected_variable, atol=1e-6
+    )
+
+  def test_pytorch_cuda_reference_allocates_isolated_cuda_tensor(
+      self,
+  ) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    reference = torch.arange(12, dtype=torch.float32, device='cuda').reshape(
+        4, 3
+    )
+    reference.requires_grad_(True)
+    values = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    original_values = values.copy()
+
+    result_float = gnm_common.asarray_like(values, reference)
+    self.assertEqual(result_float.device, reference.device)
+    self.assertEqual(result_float.dtype, torch.float32)
+    self.assertFalse(result_float.requires_grad)
+    np.testing.assert_array_equal(result_float.cpu().numpy(), original_values)
+
+    result_float[0] = 999.0
+    np.testing.assert_array_equal(values, original_values)
+
+    indices = gnm_common.asarray_like([2, 0, 2], reference, dtype=np.int32)
+    self.assertEqual(indices.device, reference.device)
+    self.assertEqual(indices.dtype, torch.int32)
+    self.assertFalse(indices.requires_grad)
+    taken = gnm_common.take(reference, indices, axis=0)
+    self.assertEqual(taken.device, reference.device)
+    np.testing.assert_array_equal(
+        taken.detach().cpu().numpy(),
+        np.take(np.arange(12, dtype=np.float32).reshape(4, 3), [2, 0, 2], 0),
+    )
 
 
 if __name__ == '__main__':
