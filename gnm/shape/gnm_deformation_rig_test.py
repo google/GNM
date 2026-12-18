@@ -333,6 +333,7 @@ class DeformationRigTest(parameterized.TestCase):
       ('single_str', 'abc'),
       ('single_bytes', b'abc'),
       ('non_string_entries', [1, 2, 3]),
+      ('bytes_entries', [b'a', b'b', b'c']),
   )
   def test_invalid_joint_names_raises(self, joint_names: object) -> None:
     with self.assertRaisesRegex(ValueError, 'joint_names'):
@@ -345,20 +346,58 @@ class DeformationRigTest(parameterized.TestCase):
       )
 
   @parameterized.named_parameters(
+      ('control_0d', 'control_joint_indices', 0),
       ('control_wrong_shape', 'control_joint_indices', [[0, 1, 1]]),
+      ('control_wrong_length', 'control_joint_indices', [0, 1]),
+      ('control_out_of_order', 'control_joint_indices', [0, 2, 1]),
       ('control_non_integer', 'control_joint_indices', [0.0, 1.0, 1.0]),
+      (
+          'control_fractional_floats',
+          'control_joint_indices',
+          np.array([0.0, 1.0, 1.9]),
+      ),
+      ('control_nan', 'control_joint_indices', np.array([0.0, 1.0, np.nan])),
+      (
+          'control_booleans',
+          'control_joint_indices',
+          np.array([False, True, True]),
+      ),
+      (
+          'control_numeric_strings',
+          'control_joint_indices',
+          np.array(['0', '1', '1']),
+      ),
       (
           'control_int32_overflow',
           'control_joint_indices',
           np.array([0, 1, 2**32 + 1], dtype=np.int64),
       ),
+      (
+          'control_uint64_out_of_range',
+          'control_joint_indices',
+          np.array([0, 1, 2**32 + 1], dtype=np.uint64),
+      ),
+      (
+          'control_python_int_out_of_range',
+          'control_joint_indices',
+          [0, 1, 2**32 + 1],
+      ),
       ('control_bad_prefix', 'control_joint_indices', [1, 0, 0]),
       ('control_negative_helper', 'control_joint_indices', [0, 1, -1]),
       ('control_helper_out_of_range', 'control_joint_indices', [0, 1, 3]),
+      ('driver_0d', 'twist_driver_indices', -1),
+      ('driver_2d', 'twist_driver_indices', [[-1, -1, -1]]),
       ('driver_wrong_length', 'twist_driver_indices', [-1, -1]),
       ('driver_non_integer', 'twist_driver_indices', [-1.0, -1.0, 0.5]),
+      (
+          'driver_int64_out_of_range',
+          'twist_driver_indices',
+          np.array([-1, -1, 2**32 + 1], dtype=np.int64),
+      ),
       ('driver_negative_two', 'twist_driver_indices', [-1, -2, -1]),
       ('driver_out_of_range', 'twist_driver_indices', [-1, -1, 2]),
+      ('fractions_0d', 'twist_fractions', 0.0),
+      ('fractions_2d', 'twist_fractions', [[0.0, 0.0, 0.0]]),
       ('fractions_wrong_length', 'twist_fractions', [0.0, 0.0]),
       ('fractions_overflow', 'twist_fractions', [0.0, 0.0, 10**400]),
       ('fractions_nan', 'twist_fractions', [0.0, 0.0, np.nan]),
@@ -383,6 +422,7 @@ class DeformationRigTest(parameterized.TestCase):
       )
 
   @parameterized.named_parameters(
+      ('none', None),
       ('wrong_row_count', np.zeros((5, 4), dtype=np.float32)),
       ('plain_object', object()),
       ('shape_none', _ObjectWithShape(None)),
@@ -901,6 +941,109 @@ class DeformationRigTest(parameterized.TestCase):
 
     with self.assertRaisesRegex(ValueError, override_field):
       gnm_deformation_rig.DeformationRig.from_flat_dict(flat)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_weights_without_helpers_accepts_mismatched_rows(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(np.zeros((5, 1), dtype=np.float32), xnp)
+    direct = gnm_deformation_rig.DeformationRig(
+        joint_names=('root', 'child'),
+        skinning_weights=weights,
+        control_joint_indices=[0, 1],
+        twist_driver_indices=[-1, -1],
+        twist_fractions=[0.0, 0.0],
+    )
+    identity = gnm_deformation_rig.DeformationRig.identity(
+        joint_names=['root', 'child'], skinning_weights=weights
+    )
+    self.assertIs(direct.skinning_weights, weights)
+    self.assertIs(identity.skinning_weights, weights)
+
+  def test_weights_without_helpers_keeps_float64(self) -> None:
+    float64_weights = np.ones((7, 2), dtype=np.float64)
+    rig_float64 = gnm_deformation_rig.DeformationRig.identity(
+        joint_names=('root', 'spine', 'arm'),
+        skinning_weights=float64_weights,
+    )
+    self.assertIs(rig_float64.skinning_weights, float64_weights)
+    self.assertEqual(rig_float64.skinning_weights.dtype, np.float64)
+
+  def test_without_twist_without_helpers_preserves_weights_object(self) -> None:
+    untouched = _UntouchedWeights()
+    rig = gnm_deformation_rig.DeformationRig(
+        joint_names=('root', 'spine'),
+        skinning_weights=untouched,
+        control_joint_indices=[0, 1],
+        twist_driver_indices=[-1, 0],
+        twist_fractions=[0.0, 0.5],
+    )
+    self.assertIs(rig.without_twist().skinning_weights, untouched)
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      shape_and_dtype=(
+          ((6, 0), 'float32'),
+          ((6, 1), 'float32'),
+          ((6, 9), 'float16'),
+          ((6,), 'float32'),
+          ((6, 2, 3), 'float32'),
+      ),
+  )
+  def test_weights_with_helpers_stored_as_given_for_any_shape_and_dtype(
+      self,
+      xnp: enp.NpModule,
+      shape_and_dtype: tuple[tuple[int, ...], str],
+  ) -> None:
+    shape, dtype_name = shape_and_dtype
+    weights = _to_backend_array(
+        np.zeros(shape, dtype=np.dtype(dtype_name)), xnp
+    )
+    rig = _make_helper_rig(weights)
+    self.assertIs(rig.skinning_weights, weights)
+    self.assertIs(rig.without_twist().skinning_weights, weights)
+
+  # JAX downcasts float64 arrays to float32 unless x64 mode is enabled.
+  @parameterized.named_parameters(
+      ('numpy', np),
+      ('tensorflow', enp.lazy.tnp),
+      ('pytorch', enp.lazy.torch),
+  )
+  def test_weights_with_helpers_stored_as_given_float64(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(np.zeros((6, 4), dtype=np.float64), xnp)
+    rig = _make_helper_rig(weights)
+    self.assertIs(rig.skinning_weights, weights)
+    self.assertIs(rig.without_twist().skinning_weights, weights)
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      bad_shape=((5, 4), (7, 4), (0, 4), ()),
+  )
+  def test_weights_with_helpers_invalid_shape_raises_across_backends(
+      self, xnp: enp.NpModule, bad_shape: tuple[int, ...]
+  ) -> None:
+    with self.assertRaisesRegex(ValueError, 'skinning_weights'):
+      _make_helper_rig(
+          _to_backend_array(np.zeros(bad_shape, dtype=np.float32), xnp)
+      )
+
+  @parameterized.named_parameters(
+      ('control_gap', [0, 1, 3, 2]),
+      ('control_joint_after_helper', [0, 1, 0, 3]),
+  )
+  def test_control_joint_indices_four_joint_invalid_order_raises(
+      self, control_joint_indices: Sequence[int]
+  ) -> None:
+    with self.assertRaisesRegex(ValueError, 'control_joint_indices'):
+      gnm_deformation_rig.DeformationRig(
+          joint_names=('a', 'b', 'h', 'c'),
+          skinning_weights=np.ones((4, 2), dtype=np.float32),
+          control_joint_indices=control_joint_indices,
+          twist_driver_indices=[-1, -1, -1, -1],
+          twist_fractions=[0.0, 0.0, 0.0, 0.0],
+      )
 
 
 _Z_AXIS = np.array([0.0, 0.0, 1.0], dtype=np.float32)
