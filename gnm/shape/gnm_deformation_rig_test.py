@@ -4169,6 +4169,220 @@ class DeformationTransformsTest(parameterized.TestCase):
         output.to(torch.float32).numpy(), expected.numpy(), atol=2e-2
     )
 
+  @parameterized.named_parameters(
+      ('float32_numpy_orientations', np.float32),
+      ('float64_numpy_orientations', np.float64),
+  )
+  def test_pytorch_numpy_orientations_unchanged_with_requires_grad(
+      self, orientations_dtype: type[np.floating]
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_original, rotations_original, _ = _random_chain_pose(
+        seed=61, batch_shape=(2,)
+    )
+    orientations_original = _CHAIN_ORIENTATIONS.astype(orientations_dtype)
+    control_indices_original = rig.control_joint_indices.copy()
+    driver_indices_original = rig.twist_driver_indices.copy()
+    fractions_original = rig.twist_fractions.copy()
+
+    transforms = torch.tensor(
+        transforms_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    rotations = torch.tensor(
+        rotations_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    orientations_numpy = orientations_original.copy()
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, orientations_numpy, rig
+    )
+    output.sum().backward()
+
+    self.assertIsInstance(orientations_numpy, np.ndarray)
+    self.assertEqual(orientations_numpy.dtype, orientations_original.dtype)
+    self.assertEqual(orientations_numpy.shape, orientations_original.shape)
+    np.testing.assert_array_equal(orientations_numpy, orientations_original)
+    self.assertTrue(transforms.requires_grad)
+    self.assertEqual(transforms.dtype, torch.float32)
+    np.testing.assert_array_equal(
+        transforms.detach().numpy(), transforms_original
+    )
+    self.assertTrue(rotations.requires_grad)
+    self.assertEqual(rotations.dtype, torch.float32)
+    np.testing.assert_array_equal(
+        rotations.detach().numpy(), rotations_original
+    )
+    np.testing.assert_array_equal(
+        rig.control_joint_indices, control_indices_original
+    )
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, driver_indices_original
+    )
+    np.testing.assert_array_equal(rig.twist_fractions, fractions_original)
+
+  def test_pytorch_tensor_orientations_unchanged_with_requires_grad(
+      self,
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_original, rotations_original, _ = _random_chain_pose(
+        seed=61, batch_shape=(2,)
+    )
+    orientations_original = _CHAIN_ORIENTATIONS.copy()
+    control_indices_original = rig.control_joint_indices.copy()
+    driver_indices_original = rig.twist_driver_indices.copy()
+    fractions_original = rig.twist_fractions.copy()
+
+    transforms = torch.tensor(
+        transforms_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    rotations = torch.tensor(
+        rotations_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    orientations_tensor = torch.tensor(
+        orientations_original.copy(), dtype=torch.float32
+    )
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, orientations_tensor, rig
+    )
+    output.sum().backward()
+
+    self.assertEqual(orientations_tensor.dtype, torch.float32)
+    self.assertEqual(orientations_tensor.device, transforms.device)
+    self.assertFalse(orientations_tensor.requires_grad)
+    self.assertIsNone(orientations_tensor.grad)
+    np.testing.assert_array_equal(
+        orientations_tensor.numpy(), orientations_original
+    )
+    self.assertTrue(transforms.requires_grad)
+    np.testing.assert_array_equal(
+        transforms.detach().numpy(), transforms_original
+    )
+    self.assertTrue(rotations.requires_grad)
+    np.testing.assert_array_equal(
+        rotations.detach().numpy(), rotations_original
+    )
+    np.testing.assert_array_equal(
+        rig.control_joint_indices, control_indices_original
+    )
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, driver_indices_original
+    )
+    np.testing.assert_array_equal(rig.twist_fractions, fractions_original)
+
+  @parameterized.named_parameters(
+      (
+          'cuda_tensor_orientations',
+          lambda: torch.tensor(
+              _CHAIN_ORIENTATIONS, dtype=torch.float32, device='cuda'
+          ),
+      ),
+      ('numpy_float32_orientations', lambda: _CHAIN_ORIENTATIONS),
+      (
+          'numpy_float64_orientations',
+          lambda: _CHAIN_ORIENTATIONS.astype(np.float64),
+      ),
+  )
+  def test_pytorch_cuda_with_twist_preserves_device_and_finite_gradients(
+      self, make_orientations: Callable[[], torch.Tensor | np.ndarray]
+  ) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=64, batch_shape=(2,)
+    )
+    expected_with_twist = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_numpy, rotations_numpy, _CHAIN_ORIENTATIONS, rig
+        )
+    )
+    transforms_cuda = torch.tensor(
+        transforms_numpy,
+        dtype=torch.float32,
+        device='cuda',
+        requires_grad=True,
+    )
+    rotations_cuda = torch.tensor(
+        rotations_numpy,
+        dtype=torch.float32,
+        device='cuda',
+        requires_grad=True,
+    )
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_cuda, rotations_cuda, make_orientations(), rig
+    )
+    self.assertEqual(result.device, transforms_cuda.device)
+    self.assertEqual(result.device.type, 'cuda')
+    self.assertEqual(result.dtype, torch.float32)
+    np.testing.assert_allclose(
+        result.detach().cpu().numpy(), expected_with_twist, atol=1e-6
+    )
+    result.sum().backward()
+    self.assertIsNotNone(transforms_cuda.grad)
+    self.assertEqual(transforms_cuda.grad.device, transforms_cuda.device)
+    self.assertTrue(
+        np.all(np.isfinite(transforms_cuda.grad.detach().cpu().numpy()))
+    )
+    self.assertIsNotNone(rotations_cuda.grad)
+    self.assertEqual(rotations_cuda.grad.device, rotations_cuda.device)
+    self.assertTrue(
+        np.all(np.isfinite(rotations_cuda.grad.detach().cpu().numpy()))
+    )
+
+  @parameterized.named_parameters(
+      ('none_orientations', lambda: None),
+      (
+          'cuda_tensor_orientations',
+          lambda: torch.tensor(
+              _CHAIN_ORIENTATIONS, dtype=torch.float32, device='cuda'
+          ),
+      ),
+      ('numpy_float32_orientations', lambda: _CHAIN_ORIENTATIONS),
+  )
+  def test_pytorch_cuda_without_twist_preserves_device_and_finite_gradients(
+      self, make_orientations: Callable[[], torch.Tensor | np.ndarray | None]
+  ) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    rig_no_twist = _make_chain_rig().without_twist()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=64, batch_shape=(2,)
+    )
+    expected_without_twist = transforms_numpy[
+        :, rig_no_twist.control_joint_indices, :, :
+    ]
+    transforms_cuda = torch.tensor(
+        transforms_numpy,
+        dtype=torch.float32,
+        device='cuda',
+        requires_grad=True,
+    )
+    rotations_cuda = torch.tensor(
+        rotations_numpy,
+        dtype=torch.float32,
+        device='cuda',
+        requires_grad=True,
+    )
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_cuda, rotations_cuda, make_orientations(), rig_no_twist
+    )
+    self.assertEqual(result.device, transforms_cuda.device)
+    self.assertEqual(result.device.type, 'cuda')
+    self.assertEqual(result.dtype, torch.float32)
+    np.testing.assert_array_equal(
+        result.detach().cpu().numpy(), expected_without_twist
+    )
+    result.sum().backward()
+    self.assertIsNotNone(transforms_cuda.grad)
+    self.assertEqual(transforms_cuda.grad.device, transforms_cuda.device)
+    self.assertTrue(
+        np.all(np.isfinite(transforms_cuda.grad.detach().cpu().numpy()))
+    )
+    self.assertIsNone(rotations_cuda.grad)
+
 
 if __name__ == '__main__':
   absltest.main()
