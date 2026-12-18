@@ -3406,6 +3406,352 @@ class DeformationTransformsTest(parameterized.TestCase):
         atol=1e-4,
     )
 
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_tf_function_matches_eager_and_gradients_without_warnings(
+      self, jit_compile: bool
+  ) -> None:
+    rig = _make_chain_rig()
+    orientations_tensorflow = tf.constant(_CHAIN_ORIENTATIONS, dtype=tf.float32)
+    loss_weights_numpy = (
+        np.random.default_rng(seed=30)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32)
+    )
+    loss_weights_tensorflow = tf.constant(loss_weights_numpy, dtype=tf.float32)
+
+    zero_rotations_numpy = np.zeros((2, 4, 3), dtype=np.float32)
+    zero_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=np.broadcast_to(_CHAIN_JOINT_POSITIONS, (2, 4, 3)).copy(),
+        rotations=zero_rotations_numpy,
+        translation=np.zeros((2, 3), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+    zero_transforms_tensorflow = tf.constant(
+        zero_transforms_numpy, dtype=tf.float32
+    )
+    zero_rotations_tensorflow = tf.constant(
+        zero_rotations_numpy, dtype=tf.float32
+    )
+
+    random_transforms_numpy, random_rotations_numpy, _ = _random_chain_pose(
+        seed=31, batch_shape=(2,)
+    )
+    random_transforms_tensorflow = tf.constant(
+        random_transforms_numpy, dtype=tf.float32
+    )
+    random_rotations_tensorflow = tf.constant(
+        random_rotations_numpy, dtype=tf.float32
+    )
+    eager_zero = gnm_deformation_rig.deformation_joint_transforms_world(
+        zero_transforms_tensorflow,
+        zero_rotations_tensorflow,
+        orientations_tensorflow,
+        rig,
+    )
+    eager_random = gnm_deformation_rig.deformation_joint_transforms_world(
+        random_transforms_tensorflow,
+        random_rotations_tensorflow,
+        orientations_tensorflow,
+        rig,
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def evaluate_and_gradients(
+        transforms_input, rotations_input, orientations_input
+    ):
+      with tf.GradientTape() as tape:
+        tape.watch([transforms_input, rotations_input])
+        output = gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_input, rotations_input, orientations_input, rig
+        )
+        loss = tf.reduce_sum(loss_weights_tensorflow * output)
+      gradient_transforms, gradient_rotations = tape.gradient(
+          loss, [transforms_input, rotations_input]
+      )
+      return output, gradient_transforms, gradient_rotations
+
+    @tf.function(jit_compile=jit_compile)
+    def evaluate_with_numpy_orientations(transforms_input, rotations_input):
+      with tf.GradientTape() as tape:
+        tape.watch([transforms_input, rotations_input])
+        output = gnm_deformation_rig.deformation_joint_transforms_world(
+            transforms_input, rotations_input, _CHAIN_ORIENTATIONS, rig
+        )
+        loss = tf.reduce_sum(loss_weights_tensorflow * output)
+      gradient_transforms, gradient_rotations = tape.gradient(
+          loss, [transforms_input, rotations_input]
+      )
+      return output, gradient_transforms, gradient_rotations
+
+    with self.assertNoLogs(level='WARNING'):
+      zero_output, zero_gradient_transforms, zero_gradient_rotations = (
+          evaluate_and_gradients(
+              zero_transforms_tensorflow,
+              zero_rotations_tensorflow,
+              orientations_tensorflow,
+          )
+      )
+      (
+          zero_output_numpy_orientations,
+          zero_gradient_transforms_numpy_orientations,
+          zero_gradient_rotations_numpy_orientations,
+      ) = evaluate_with_numpy_orientations(
+          zero_transforms_tensorflow, zero_rotations_tensorflow
+      )
+      random_output, random_gradient_transforms, random_gradient_rotations = (
+          evaluate_and_gradients(
+              random_transforms_tensorflow,
+              random_rotations_tensorflow,
+              orientations_tensorflow,
+          )
+      )
+      random_output_numpy_orientations, _, _ = evaluate_with_numpy_orientations(
+          random_transforms_tensorflow, random_rotations_tensorflow
+      )
+
+    self.assertIs(enp.get_np_module(zero_output), enp.lazy.tnp)
+    self.assertEqual(zero_output.dtype, tf.float32)
+    np.testing.assert_allclose(
+        zero_output.numpy(), eager_zero.numpy(), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        zero_output_numpy_orientations.numpy(),
+        eager_zero.numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(zero_gradient_transforms)
+    self.assertIsNotNone(zero_gradient_rotations)
+    self.assertIsNotNone(zero_gradient_transforms_numpy_orientations)
+    self.assertIsNotNone(zero_gradient_rotations_numpy_orientations)
+    for gradient in (
+        zero_gradient_transforms,
+        zero_gradient_rotations,
+        zero_gradient_transforms_numpy_orientations,
+        zero_gradient_rotations_numpy_orientations,
+    ):
+      self.assertTrue(np.all(np.isfinite(gradient.numpy())))
+    expected_zero_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            zero_transforms_numpy,
+            zero_rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        zero_gradient_rotations.numpy(),
+        expected_zero_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+    np.testing.assert_allclose(
+        zero_gradient_rotations_numpy_orientations.numpy(),
+        expected_zero_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+
+    np.testing.assert_allclose(
+        random_output.numpy(), eager_random.numpy(), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        random_output_numpy_orientations.numpy(),
+        eager_random.numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(random_gradient_transforms)
+    self.assertIsNotNone(random_gradient_rotations)
+    self.assertTrue(np.all(np.isfinite(random_gradient_transforms.numpy())))
+    self.assertTrue(np.all(np.isfinite(random_gradient_rotations.numpy())))
+    expected_random_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            random_transforms_numpy,
+            random_rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        random_gradient_rotations.numpy(),
+        expected_random_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_variable_rotations_match_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ) -> None:
+    rig = _make_chain_rig()
+    orientations_tensorflow = tf.constant(_CHAIN_ORIENTATIONS, dtype=tf.float32)
+    loss_weights_numpy = (
+        np.random.default_rng(seed=32)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32)
+    )
+    loss_weights_tensorflow = tf.constant(loss_weights_numpy, dtype=tf.float32)
+
+    zero_rotations_numpy = np.zeros((2, 4, 3), dtype=np.float32)
+    zero_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=np.broadcast_to(_CHAIN_JOINT_POSITIONS, (2, 4, 3)).copy(),
+        rotations=zero_rotations_numpy,
+        translation=np.zeros((2, 3), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+    zero_transforms_tensorflow = tf.constant(
+        zero_transforms_numpy, dtype=tf.float32
+    )
+    zero_rotations_variable = tf.Variable(
+        zero_rotations_numpy, dtype=tf.float32
+    )
+    expected_zero = gnm_deformation_rig.deformation_joint_transforms_world(
+        zero_transforms_tensorflow,
+        tf.constant(zero_rotations_numpy, dtype=tf.float32),
+        orientations_tensorflow,
+        rig,
+    )
+
+    random_transforms_numpy, random_rotations_numpy, _ = _random_chain_pose(
+        seed=33, batch_shape=(2,)
+    )
+    random_transforms_tensorflow = tf.constant(
+        random_transforms_numpy, dtype=tf.float32
+    )
+    random_rotations_variable = tf.Variable(
+        random_rotations_numpy, dtype=tf.float32
+    )
+    expected_random = gnm_deformation_rig.deformation_joint_transforms_world(
+        random_transforms_tensorflow,
+        tf.constant(random_rotations_numpy, dtype=tf.float32),
+        orientations_tensorflow,
+        rig,
+    )
+
+    eager_from_variable = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            random_transforms_tensorflow,
+            random_rotations_variable,
+            _CHAIN_ORIENTATIONS,
+            rig,
+        )
+    )
+    self.assertIs(enp.get_np_module(eager_from_variable), enp.lazy.tnp)
+    self.assertEqual(eager_from_variable.dtype, tf.float32)
+    np.testing.assert_allclose(
+        eager_from_variable.numpy(),
+        expected_random.numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def trace_variables():
+      with tf.GradientTape() as tape_zero:
+        tape_zero.watch(zero_transforms_tensorflow)
+        zero_output = gnm_deformation_rig.deformation_joint_transforms_world(
+            zero_transforms_tensorflow,
+            zero_rotations_variable,
+            _CHAIN_ORIENTATIONS,
+            rig,
+        )
+        zero_loss = tf.reduce_sum(loss_weights_tensorflow * zero_output)
+      zero_gradient_transforms, zero_gradient_rotations = tape_zero.gradient(
+          zero_loss, [zero_transforms_tensorflow, zero_rotations_variable]
+      )
+
+      with tf.GradientTape() as tape_random:
+        tape_random.watch(random_transforms_tensorflow)
+        random_output = gnm_deformation_rig.deformation_joint_transforms_world(
+            random_transforms_tensorflow,
+            random_rotations_variable,
+            orientations_tensorflow,
+            rig,
+        )
+        random_loss = tf.reduce_sum(loss_weights_tensorflow * random_output)
+      random_gradient_transforms, random_gradient_rotations = (
+          tape_random.gradient(
+              random_loss,
+              [random_transforms_tensorflow, random_rotations_variable],
+          )
+      )
+      return (
+          zero_output,
+          zero_gradient_transforms,
+          zero_gradient_rotations,
+          random_output,
+          random_gradient_transforms,
+          random_gradient_rotations,
+      )
+
+    with self.assertNoLogs(level='WARNING'):
+      (
+          zero_output,
+          zero_gradient_transforms,
+          zero_gradient_rotations,
+          random_output,
+          random_gradient_transforms,
+          random_gradient_rotations,
+      ) = trace_variables()
+
+    self.assertEqual(zero_output.dtype, tf.float32)
+    np.testing.assert_allclose(
+        zero_output.numpy(), expected_zero.numpy(), rtol=1e-6, atol=1e-6
+    )
+    self.assertIsNotNone(zero_gradient_transforms)
+    self.assertIsNotNone(zero_gradient_rotations)
+    self.assertIsNotNone(random_gradient_transforms)
+    self.assertIsNotNone(random_gradient_rotations)
+    for gradient in (
+        zero_gradient_transforms,
+        zero_gradient_rotations,
+        random_gradient_transforms,
+        random_gradient_rotations,
+    ):
+      self.assertTrue(np.all(np.isfinite(gradient.numpy())))
+    expected_zero_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            zero_transforms_numpy,
+            zero_rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        zero_gradient_rotations.numpy(),
+        expected_zero_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+    expected_random_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            random_transforms_numpy,
+            random_rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        random_gradient_rotations.numpy(),
+        expected_random_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+    np.testing.assert_allclose(
+        random_output.numpy(), expected_random.numpy(), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_array_equal(
+        zero_rotations_variable.numpy(), zero_rotations_numpy
+    )
+    np.testing.assert_array_equal(
+        random_rotations_variable.numpy(), random_rotations_numpy
+    )
+
 
 if __name__ == '__main__':
   absltest.main()
