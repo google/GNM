@@ -2697,6 +2697,37 @@ def _random_chain_pose(
   return joint_transforms, rotations, translation
 
 
+def _central_finite_difference_rotations_gradient(
+    joint_transforms: np.ndarray,
+    rotations: np.ndarray,
+    orientations: np.ndarray,
+    rig: gnm_deformation_rig.DeformationRig,
+    loss_weights: np.ndarray,
+    step: float = 1e-5,
+) -> np.ndarray:
+  """Approximates d(sum(loss_weights * output))/d(rotations) in float64."""
+  transforms_float64 = np.asarray(joint_transforms, dtype=np.float64)
+  rotations_float64 = np.asarray(rotations, dtype=np.float64)
+  orientations_float64 = np.asarray(orientations, dtype=np.float64)
+  weights_float64 = np.asarray(loss_weights, dtype=np.float64)
+  gradient = np.zeros_like(rotations_float64)
+  for index in np.ndindex(rotations_float64.shape):
+    plus_rotations = rotations_float64.copy()
+    plus_rotations[index] += step
+    minus_rotations = rotations_float64.copy()
+    minus_rotations[index] -= step
+    plus_output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_float64, plus_rotations, orientations_float64, rig
+    )
+    minus_output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_float64, minus_rotations, orientations_float64, rig
+    )
+    plus_loss = float(np.sum(weights_float64 * plus_output))
+    minus_loss = float(np.sum(weights_float64 * minus_output))
+    gradient[index] = (plus_loss - minus_loss) / (2.0 * step)
+  return gradient
+
+
 class DeformationTransformsTest(parameterized.TestCase):
   """Tests for deformation_joint_transforms_world."""
 
@@ -3270,6 +3301,110 @@ class DeformationTransformsTest(parameterized.TestCase):
         rig.twist_driver_indices, driver_indices_original
     )
     np.testing.assert_array_equal(rig.twist_fractions, fractions_original)
+
+  def test_jax_jit_matches_eager_and_gradients_match_finite_differences(
+      self,
+  ) -> None:
+    rig = _make_chain_rig()
+    orientations_jax = jnp.asarray(_CHAIN_ORIENTATIONS)
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=20, batch_shape=(2,)
+    )
+    transforms_jax = jnp.asarray(transforms_numpy)
+    rotations_jax = jnp.asarray(rotations_numpy)
+
+    eager = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_jax, rotations_jax, orientations_jax, rig
+    )
+    jitted = jax.jit(
+        lambda transforms, rotations: (
+            gnm_deformation_rig.deformation_joint_transforms_world(
+                transforms, rotations, orientations_jax, rig
+            )
+        )
+    )(transforms_jax, rotations_jax)
+    jitted_numpy_orientations = jax.jit(
+        lambda transforms, rotations: (
+            gnm_deformation_rig.deformation_joint_transforms_world(
+                transforms, rotations, _CHAIN_ORIENTATIONS, rig
+            )
+        )
+    )(transforms_jax, rotations_jax)
+    self.assertIs(enp.get_np_module(jitted), jnp)
+    self.assertEqual(jitted.dtype, jnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(jitted), np.asarray(eager), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_numpy_orientations),
+        np.asarray(eager),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    loss_weights_numpy = (
+        np.random.default_rng(seed=21)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32)
+    )
+    loss_weights_jax = jnp.asarray(loss_weights_numpy)
+    zero_rotations_numpy = np.zeros((2, 4, 3), dtype=np.float32)
+    zero_transforms_numpy = gnm_common.joint_transforms_world(
+        joints=np.broadcast_to(_CHAIN_JOINT_POSITIONS, (2, 4, 3)).copy(),
+        rotations=zero_rotations_numpy,
+        translation=np.zeros((2, 3), dtype=np.float32),
+        joint_parent_indices=_CHAIN_PARENT_INDICES,
+    )
+    zero_transforms_jax = jnp.asarray(zero_transforms_numpy)
+    zero_rotations_jax = jnp.asarray(zero_rotations_numpy)
+
+    def weighted_loss(transforms, rotations):
+      output = gnm_deformation_rig.deformation_joint_transforms_world(
+          transforms, rotations, _CHAIN_ORIENTATIONS, rig
+      )
+      return jnp.sum(loss_weights_jax * output)
+
+    gradient_transforms_zero, gradient_rotations_zero = jax.jit(
+        jax.grad(weighted_loss, argnums=(0, 1))
+    )(zero_transforms_jax, zero_rotations_jax)
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_transforms_zero))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_rotations_zero))))
+    expected_zero_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            zero_transforms_numpy,
+            zero_rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        np.asarray(gradient_rotations_zero),
+        expected_zero_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+
+    gradient_transforms_random, gradient_rotations_random = jax.jit(
+        jax.grad(weighted_loss, argnums=(0, 1))
+    )(transforms_jax, rotations_jax)
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_transforms_random))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient_rotations_random))))
+    expected_random_rotation_gradient = (
+        _central_finite_difference_rotations_gradient(
+            transforms_numpy,
+            rotations_numpy,
+            _CHAIN_ORIENTATIONS,
+            rig,
+            loss_weights_numpy,
+        )
+    )
+    np.testing.assert_allclose(
+        np.asarray(gradient_rotations_random),
+        expected_random_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
 
 
 if __name__ == '__main__':
