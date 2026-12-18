@@ -26,6 +26,7 @@ from etils import enp
 from gnm.shape import gnm_common
 from gnm.shape import gnm_deformation_rig
 import jax
+import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import tensorflow as tf
@@ -77,6 +78,27 @@ _EXPECTED_COLLAPSED_NUMPY = np.array(
         [0.60, 0.10, 0.00, 0.20],
         [0.30, 0.70, 0.45, 0.40],
         [0.10, 0.20, 0.55, 0.40],
+    ],
+    dtype=np.float32,
+)
+_LOSS_COEFFICIENTS_NUMPY = np.array(
+    [
+        [1.0, 2.0, 3.0, 4.0],
+        [5.0, 6.0, 7.0, 8.0],
+        [9.0, 10.0, 11.0, 12.0],
+    ],
+    dtype=np.float32,
+)
+# Gradient of sum(coefficients * collapsed) w.r.t. weights: row d receives
+# coefficients[control_joint_indices[d]].
+_EXPECTED_GRADIENT_NUMPY = np.array(
+    [
+        [1.0, 2.0, 3.0, 4.0],
+        [5.0, 6.0, 7.0, 8.0],
+        [9.0, 10.0, 11.0, 12.0],
+        [5.0, 6.0, 7.0, 8.0],
+        [5.0, 6.0, 7.0, 8.0],
+        [9.0, 10.0, 11.0, 12.0],
     ],
     dtype=np.float32,
 )
@@ -1044,6 +1066,137 @@ class DeformationRigTest(parameterized.TestCase):
           twist_driver_indices=[-1, -1, -1, -1],
           twist_fractions=[0.0, 0.0, 0.0, 0.0],
       )
+
+  def test_jax_jit_and_grad_match_eager_and_expected_gradient(self) -> None:
+    weights = jnp.asarray(_HELPER_WEIGHTS_NUMPY)
+    coefficients = jnp.asarray(_LOSS_COEFFICIENTS_NUMPY)
+    eager_collapsed = _make_helper_rig(weights).collapsed_skinning_weights()
+
+    jitted_collapsed = jax.jit(
+        lambda traced: _make_helper_rig(traced).collapsed_skinning_weights()
+    )(weights)
+    self.assertIs(enp.get_np_module(jitted_collapsed), jnp)
+    self.assertEqual(jitted_collapsed.dtype, weights.dtype)
+    np.testing.assert_allclose(
+        np.asarray(jitted_collapsed),
+        np.asarray(eager_collapsed),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    gradient = jax.jit(
+        jax.grad(
+            lambda traced: jnp.sum(
+                coefficients
+                * _make_helper_rig(traced).collapsed_skinning_weights()
+            )
+        )
+    )(weights)
+    np.testing.assert_allclose(
+        np.asarray(gradient), _EXPECTED_GRADIENT_NUMPY, rtol=1e-6, atol=1e-6
+    )
+
+    jitted_identity = jax.jit(
+        lambda traced: _make_identity_rig(traced).collapsed_skinning_weights()
+    )(jnp.asarray(_EXPECTED_COLLAPSED_NUMPY))
+    np.testing.assert_array_equal(
+        np.asarray(jitted_identity), _EXPECTED_COLLAPSED_NUMPY
+    )
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_tf_function_matches_eager_and_gradient_without_warnings(
+      self, jit_compile: bool
+  ) -> None:
+    weights = tf.constant(_HELPER_WEIGHTS_NUMPY, dtype=tf.float32)
+    coefficients = tf.constant(_LOSS_COEFFICIENTS_NUMPY, dtype=tf.float32)
+    eager_collapsed = _make_helper_rig(weights).collapsed_skinning_weights()
+
+    @tf.function(jit_compile=jit_compile)
+    def collapse_and_gradient(traced_weights):
+      with tf.GradientTape() as tape:
+        tape.watch(traced_weights)
+        collapsed = _make_helper_rig(
+            traced_weights
+        ).collapsed_skinning_weights()
+        loss = tf.reduce_sum(coefficients * collapsed)
+      return collapsed, tape.gradient(loss, traced_weights)
+
+    @tf.function(jit_compile=jit_compile)
+    def collapse_identity(traced_weights):
+      return _make_identity_rig(traced_weights).collapsed_skinning_weights()
+
+    with self.assertNoLogs(level='WARNING'):
+      graph_collapsed, gradient = collapse_and_gradient(weights)
+      identity_output = collapse_identity(
+          tf.constant(_EXPECTED_COLLAPSED_NUMPY, dtype=tf.float32)
+      )
+
+    self.assertIs(enp.get_np_module(graph_collapsed), enp.lazy.tnp)
+    self.assertEqual(graph_collapsed.dtype, weights.dtype)
+    np.testing.assert_allclose(
+        graph_collapsed.numpy(), eager_collapsed.numpy(), rtol=1e-6, atol=1e-6
+    )
+    self.assertIsNotNone(gradient)
+    np.testing.assert_allclose(
+        gradient.numpy(), _EXPECTED_GRADIENT_NUMPY, rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_array_equal(
+        identity_output.numpy(), _EXPECTED_COLLAPSED_NUMPY
+    )
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_tf_function_open_row_count_collapses_without_warnings(
+      self, jit_compile: bool
+  ) -> None:
+    weights = tf.constant(_HELPER_WEIGHTS_NUMPY, dtype=tf.float32)
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[tf.TensorSpec([None, 4], tf.float32)],
+    )
+    def collapse_open_rows(traced_weights):
+      return _make_helper_rig(traced_weights).collapsed_skinning_weights()
+
+    with self.assertNoLogs(level='WARNING'):
+      collapsed = collapse_open_rows(weights)
+
+    self.assertEqual(collapsed.dtype, tf.float32)
+    np.testing.assert_allclose(
+        collapsed.numpy(), _EXPECTED_COLLAPSED_NUMPY, rtol=1e-6, atol=1e-6
+    )
+
+  def test_tensorflow_tf_function_unknown_rank_collapses_without_warnings(
+      self,
+  ) -> None:
+    weights = tf.constant(_HELPER_WEIGHTS_NUMPY, dtype=tf.float32)
+
+    @tf.function(input_signature=[tf.TensorSpec(None, tf.float32)])
+    def collapse_unknown_rank(traced_weights):
+      return _make_helper_rig(traced_weights).collapsed_skinning_weights()
+
+    with self.assertNoLogs(level='WARNING'):
+      collapsed = collapse_unknown_rank(weights)
+
+    np.testing.assert_allclose(
+        collapsed.numpy(), _EXPECTED_COLLAPSED_NUMPY, rtol=1e-6, atol=1e-6
+    )
+
+  def test_to_flat_dict_unaffected_when_rig_weights_mutate_later(self) -> None:
+    mutable_numpy = _HELPER_WEIGHTS_NUMPY.copy()
+    numpy_flat = _make_helper_rig(mutable_numpy).to_flat_dict()
+    mutable_numpy[:] = -1.0
+    np.testing.assert_array_equal(
+        numpy_flat[f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'],
+        _HELPER_WEIGHTS_NUMPY,
+    )
+
+    mutable_tf = tf.Variable(_HELPER_WEIGHTS_NUMPY)
+    tf_flat = _make_helper_rig(mutable_tf).to_flat_dict()
+    mutable_tf.assign(tf.zeros_like(mutable_tf))
+    np.testing.assert_array_equal(
+        tf_flat[f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'],
+        _HELPER_WEIGHTS_NUMPY,
+    )
 
 
 _Z_AXIS = np.array([0.0, 0.0, 1.0], dtype=np.float32)
