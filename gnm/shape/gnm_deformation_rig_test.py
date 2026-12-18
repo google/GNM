@@ -3895,6 +3895,280 @@ class DeformationTransformsTest(parameterized.TestCase):
         transforms_1d_numpy[:, rig_no_twist.control_joint_indices, :, :],
     )
 
+  @parameterized.named_parameters(
+      (
+          'tensor_orientations',
+          lambda: torch.tensor(_CHAIN_ORIENTATIONS, dtype=torch.float32),
+      ),
+      ('numpy_orientations', lambda: _CHAIN_ORIENTATIONS),
+  )
+  def test_pytorch_forward_matches_numpy(
+      self, make_orientations: Callable[[], torch.Tensor | np.ndarray]
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=20, batch_shape=(2,)
+    )
+    transforms_torch = torch.tensor(transforms_numpy, dtype=torch.float32)
+    rotations_torch = torch.tensor(rotations_numpy, dtype=torch.float32)
+    expected_numpy = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_numpy, rotations_numpy, _CHAIN_ORIENTATIONS, rig
+    )
+
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_torch, rotations_torch, make_orientations(), rig
+    )
+    self.assertIs(enp.get_np_module(output), torch)
+    self.assertEqual(output.dtype, torch.float32)
+    self.assertEqual(output.device, transforms_torch.device)
+    self.assertEqual(tuple(output.shape), (2, 6, 4, 4))
+    np.testing.assert_allclose(
+        output.detach().numpy(), expected_numpy, atol=1e-6
+    )
+
+  @parameterized.product(
+      make_pose=(
+          lambda: (
+              gnm_common.joint_transforms_world(
+                  joints=np.broadcast_to(
+                      _CHAIN_JOINT_POSITIONS, (2, 4, 3)
+                  ).copy(),
+                  rotations=np.zeros((2, 4, 3), dtype=np.float32),
+                  translation=np.zeros((2, 3), dtype=np.float32),
+                  joint_parent_indices=_CHAIN_PARENT_INDICES,
+              ),
+              np.zeros((2, 4, 3), dtype=np.float32),
+          ),
+          lambda: _random_chain_pose(seed=20, batch_shape=(2,))[:2],
+      ),
+      make_orientations=(
+          lambda: torch.tensor(_CHAIN_ORIENTATIONS, dtype=torch.float32),
+          lambda: _CHAIN_ORIENTATIONS,
+      ),
+  )
+  def test_pytorch_autograd_gradients_match_finite_differences(
+      self,
+      make_pose: Callable[[], tuple[np.ndarray, np.ndarray]],
+      make_orientations: Callable[[], torch.Tensor | np.ndarray],
+  ) -> None:
+    rig = _make_chain_rig()
+    pose_transforms, pose_rotations = make_pose()
+    loss_weights_numpy = (
+        np.random.default_rng(seed=21)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32)
+    )
+    loss_weights_torch = torch.tensor(loss_weights_numpy, dtype=torch.float32)
+    expected_rotation_gradient = _central_finite_difference_rotations_gradient(
+        pose_transforms,
+        pose_rotations,
+        _CHAIN_ORIENTATIONS,
+        rig,
+        loss_weights_numpy,
+    )
+
+    transforms_input = torch.tensor(
+        pose_transforms, dtype=torch.float32, requires_grad=True
+    )
+    rotations_input = torch.tensor(
+        pose_rotations, dtype=torch.float32, requires_grad=True
+    )
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_input, rotations_input, make_orientations(), rig
+    )
+    (loss_weights_torch * output).sum().backward()
+    self.assertIsNotNone(transforms_input.grad)
+    self.assertIsNotNone(rotations_input.grad)
+    self.assertEqual(transforms_input.grad.device, transforms_input.device)
+    self.assertEqual(rotations_input.grad.device, rotations_input.device)
+    transforms_gradient_numpy = transforms_input.grad.detach().numpy()
+    rotations_gradient_numpy = rotations_input.grad.detach().numpy()
+    self.assertTrue(np.all(np.isfinite(transforms_gradient_numpy)))
+    self.assertTrue(np.all(np.isfinite(rotations_gradient_numpy)))
+    np.testing.assert_allclose(
+        rotations_gradient_numpy,
+        expected_rotation_gradient,
+        rtol=1e-3,
+        atol=1e-4,
+    )
+
+  def test_pytorch_tensor_orientations_preserve_autograd(self) -> None:
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=20, batch_shape=(2,)
+    )
+    loss_weights_torch = torch.tensor(
+        np.random.default_rng(seed=21)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32),
+        dtype=torch.float32,
+    )
+    orientations_with_grad = torch.tensor(
+        _CHAIN_ORIENTATIONS, dtype=torch.float32, requires_grad=True
+    )
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        torch.tensor(transforms_numpy, dtype=torch.float32),
+        torch.tensor(rotations_numpy, dtype=torch.float32),
+        orientations_with_grad,
+        rig,
+    )
+    (loss_weights_torch * output).sum().backward()
+    self.assertIsNotNone(orientations_with_grad.grad)
+    self.assertTrue(
+        np.all(np.isfinite(orientations_with_grad.grad.detach().numpy()))
+    )
+
+  @parameterized.named_parameters(
+      ('none_orientations', lambda: None),
+      ('numpy_orientations', lambda: _CHAIN_ORIENTATIONS),
+      (
+          'tensor_orientations',
+          lambda: torch.tensor(_CHAIN_ORIENTATIONS, dtype=torch.float32),
+      ),
+  )
+  def test_pytorch_helper_rig_without_drivers_matches_gathered_gradients(
+      self, make_orientations: Callable[[], torch.Tensor | np.ndarray | None]
+  ) -> None:
+    rig = _make_chain_rig().without_twist()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=62, batch_shape=(2,)
+    )
+    loss_weights_numpy = (
+        np.random.default_rng(seed=63)
+        .normal(size=(2, 6, 4, 4))
+        .astype(np.float32)
+    )
+    loss_weights_torch = torch.tensor(loss_weights_numpy, dtype=torch.float32)
+    expected_output = transforms_numpy[:, rig.control_joint_indices, :, :]
+    expected_transforms_gradient = np.zeros_like(transforms_numpy)
+    for row_index, control_index in enumerate(rig.control_joint_indices):
+      expected_transforms_gradient[:, int(control_index)] += loss_weights_numpy[
+          :, row_index
+      ]
+
+    transforms = torch.tensor(
+        transforms_numpy, dtype=torch.float32, requires_grad=True
+    )
+    rotations = torch.tensor(
+        rotations_numpy, dtype=torch.float32, requires_grad=True
+    )
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, make_orientations(), rig
+    )
+    self.assertIs(enp.get_np_module(output), torch)
+    self.assertEqual(output.dtype, torch.float32)
+    self.assertEqual(output.device, transforms.device)
+    self.assertEqual(tuple(output.shape), expected_output.shape)
+    self.assertTrue(output.requires_grad)
+    np.testing.assert_array_equal(output.detach().numpy(), expected_output)
+
+    (loss_weights_torch * output).sum().backward()
+    self.assertIsNotNone(transforms.grad)
+    self.assertEqual(transforms.grad.device, transforms.device)
+    np.testing.assert_allclose(
+        transforms.grad.detach().numpy(),
+        expected_transforms_gradient,
+        atol=1e-6,
+    )
+    self.assertIsNone(rotations.grad)
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='float64_inputs_float32_numpy_orientations',
+          inputs_torch_dtype=torch.float64,
+          inputs_numpy_dtype=np.float64,
+          orientations_xnp=np,
+          orientations_numpy_dtype=np.float32,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float64_inputs_float64_tensor_orientations',
+          inputs_torch_dtype=torch.float64,
+          inputs_numpy_dtype=np.float64,
+          orientations_xnp=enp.lazy.torch,
+          orientations_numpy_dtype=np.float64,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float64_inputs_float64_numpy_orientations',
+          inputs_torch_dtype=torch.float64,
+          inputs_numpy_dtype=np.float64,
+          orientations_xnp=np,
+          orientations_numpy_dtype=np.float64,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float32_inputs_float64_numpy_orientations',
+          inputs_torch_dtype=torch.float32,
+          inputs_numpy_dtype=np.float32,
+          orientations_xnp=np,
+          orientations_numpy_dtype=np.float64,
+          atol=1e-6,
+      ),
+  )
+  def test_pytorch_preserves_input_dtype_for_numpy_and_tensor_orientations(
+      self,
+      inputs_torch_dtype: torch.dtype,
+      inputs_numpy_dtype: type[np.floating],
+      orientations_xnp: enp.NpModule,
+      orientations_numpy_dtype: type[np.floating],
+      atol: float,
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_float32, rotations_float32, _ = _random_chain_pose(
+        seed=60, batch_shape=(2,)
+    )
+    transforms_numpy = transforms_float32.astype(inputs_numpy_dtype)
+    rotations_numpy = rotations_float32.astype(inputs_numpy_dtype)
+    orientations_numpy = _CHAIN_ORIENTATIONS.astype(orientations_numpy_dtype)
+    expected = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms_numpy, rotations_numpy, orientations_numpy, rig
+    )
+
+    transforms = torch.tensor(transforms_numpy, dtype=inputs_torch_dtype)
+    rotations = torch.tensor(rotations_numpy, dtype=inputs_torch_dtype)
+    orientations = _to_backend_array(orientations_numpy, orientations_xnp)
+
+    result = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, orientations, rig
+    )
+    self.assertEqual(result.dtype, inputs_torch_dtype)
+    self.assertEqual(result.device, transforms.device)
+    np.testing.assert_allclose(result.numpy(), expected, atol=atol)
+
+  @parameterized.named_parameters(
+      ('numpy_orientations', lambda: _CHAIN_ORIENTATIONS),
+      (
+          'tensor_orientations',
+          lambda: torch.tensor(_CHAIN_ORIENTATIONS, dtype=torch.bfloat16),
+      ),
+  )
+  def test_pytorch_bfloat16_inputs_preserve_dtype_and_match_float32(
+      self, make_orientations: Callable[[], torch.Tensor | np.ndarray]
+  ) -> None:
+    rig = _make_chain_rig()
+    transforms_numpy, rotations_numpy, _ = _random_chain_pose(
+        seed=65, batch_shape=(2,)
+    )
+    transforms = torch.tensor(transforms_numpy, dtype=torch.bfloat16)
+    rotations = torch.tensor(rotations_numpy, dtype=torch.bfloat16)
+
+    output = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms, rotations, make_orientations(), rig
+    )
+    expected = gnm_deformation_rig.deformation_joint_transforms_world(
+        transforms.to(torch.float32),
+        rotations.to(torch.float32),
+        _CHAIN_ORIENTATIONS,
+        rig,
+    )
+    self.assertEqual(output.dtype, torch.bfloat16)
+    self.assertEqual(output.device, transforms.device)
+    self.assertEqual(tuple(output.shape), (2, 6, 4, 4))
+    np.testing.assert_allclose(
+        output.to(torch.float32).numpy(), expected.numpy(), atol=2e-2
+    )
+
 
 if __name__ == '__main__':
   absltest.main()
