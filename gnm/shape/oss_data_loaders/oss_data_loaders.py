@@ -16,8 +16,8 @@
 
 This module provides loaders for downloading and caching GNM model weights from
 public repositories (Hugging Face Hub, Kaggle Models, and HTTP/HTTPS CDNs).
-These loaders are isolated from Google3 clients and intended for open-source
-consumption, see https://github.com/google/GNM.
+These loaders are intended for open-source consumption; see
+https://github.com/google/GNM.
 """
 
 # pylint: disable=protected-access

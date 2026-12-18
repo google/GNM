@@ -122,13 +122,6 @@ class FactoryMixinsTest(absltest.TestCase):
           backend_options=options,
       )
 
-  def test_from_custom_dir_rejects_gfs_user_argument(self):
-    with self.assertRaises(TypeError):
-      _PlaceholderLandmarkModel.from_custom_dir(
-          '/path/to/checkpoint',
-          gfs_user='test_user',  # pyrefly: ignore[unexpected-keyword]
-      )
-
   def test_landmark_from_remote_uses_default_signature_and_forwards_args(self):
     loaded = self._make_loaded_checkpoint()
     cache_dir = self.create_tempdir().full_path

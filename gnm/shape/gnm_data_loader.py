@@ -225,7 +225,7 @@ def _populate_legacy_vertex_group_aliases(data: dict[str, Any]) -> None:
 
   # Mapping to retrieve new vertex group name by combinating legacy ones.
   # Note that this list is not exhaustive, and mostly here to support the
-  # standard API calls in third_party/py/gnm.
+  # standard GNM API calls.
   vertex_group_mappings = {
       'upper_teeth_and_gums': ('upper_teeth',),
       'lower_teeth_and_gums': ('lower_teeth',),
