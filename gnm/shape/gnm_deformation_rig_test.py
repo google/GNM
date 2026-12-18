@@ -15,6 +15,7 @@
 """Tests for the GNM deformation rig."""
 
 from collections.abc import Callable
+import copy
 import dataclasses
 from typing import NoReturn
 
@@ -34,6 +35,7 @@ _XNP_BACKENDS = (
     ('tensorflow', enp.lazy.tnp),
     ('pytorch', enp.lazy.torch),
 )
+_XNP_MODULES = tuple(xnp for _, xnp in _XNP_BACKENDS)
 
 # Hand-built helper rig: 3 control joints (0..2) and 3 helpers (3..5).
 # Control joint 0 ('root') has 0 helpers; control joint 1 ('spine') has 2
@@ -68,6 +70,14 @@ _HELPER_WEIGHTS_NUMPY = np.array(
     ],
     dtype=np.float32,
 )
+_EXPECTED_COLLAPSED_NUMPY = np.array(
+    [
+        [0.60, 0.10, 0.00, 0.20],
+        [0.30, 0.70, 0.45, 0.40],
+        [0.10, 0.20, 0.55, 0.40],
+    ],
+    dtype=np.float32,
+)
 
 # Typed as a plain callable so tests can pass arguments the type checker would
 # reject, to verify that the constructor rejects them at runtime.
@@ -79,11 +89,22 @@ _UNCHECKED_RIG_CONSTRUCTOR: Callable[  # pylint: disable=invalid-name
 def _to_backend_array(
     array: np.ndarray,
     xnp: enp.NpModule,
+    dtype: npt.DTypeLike | torch.dtype | None = None,
 ) -> np.ndarray | jax.Array | tf.Tensor | torch.Tensor:
   """Converts a NumPy array to an array on the backend of `xnp`."""
   if enp.lazy.is_torch_xnp(xnp):
-    return xnp.tensor(array, dtype=enp.lazy.as_torch_dtype(array.dtype))
-  return xnp.asarray(array)
+    if dtype is None:
+      torch_dtype = enp.lazy.as_torch_dtype(array.dtype)
+    elif isinstance(dtype, torch.dtype):
+      torch_dtype = dtype
+    else:
+      torch_dtype = enp.lazy.as_torch_dtype(np.dtype(dtype))
+    return xnp.tensor(array, dtype=torch_dtype)
+  if dtype is None:
+    return xnp.asarray(array)
+  if enp.lazy.is_tf_xnp(xnp):
+    return tf.cast(array, dtype=dtype)
+  return xnp.asarray(array, dtype=dtype)
 
 
 def _make_helper_rig(weights: object) -> gnm_deformation_rig.DeformationRig:
@@ -363,6 +384,240 @@ class DeformationRigTest(parameterized.TestCase):
   def test_invalid_helper_weights_raises(self, bad_weights: object) -> None:
     with self.assertRaisesRegex(ValueError, 'skinning_weights'):
       _make_helper_rig(bad_weights)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_identity_creates_control_only_rig_without_twist(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(_EXPECTED_COLLAPSED_NUMPY, xnp)
+    rig = gnm_deformation_rig.DeformationRig.identity(
+        ['root', 'spine', 'arm'], weights
+    )
+
+    self.assertIsInstance(rig.joint_names, tuple)
+    self.assertEqual(rig.joint_names, ('root', 'spine', 'arm'))
+    self.assertIs(rig.skinning_weights, weights)
+    self.assertEqual(rig.control_joint_indices.dtype, np.int32)
+    self.assertEqual(rig.twist_driver_indices.dtype, np.int32)
+    self.assertEqual(rig.twist_fractions.dtype, np.float32)
+    np.testing.assert_array_equal(rig.control_joint_indices, [0, 1, 2])
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, [gnm_deformation_rig.NO_TWIST_DRIVER] * 3
+    )
+    np.testing.assert_array_equal(
+        rig.twist_fractions, np.zeros(3, dtype=np.float32)
+    )
+
+  def test_identity_with_single_string_raises(self) -> None:
+    with self.assertRaisesRegex(ValueError, 'joint_names'):
+      gnm_deformation_rig.DeformationRig.identity('root', _UntouchedWeights())
+
+  def test_properties_read_static_fields_only(self) -> None:
+    identity = gnm_deformation_rig.DeformationRig.identity(
+        joint_names=('root', 'spine', 'arm'),
+        skinning_weights=_UntouchedWeights(),
+    )
+    self.assertEqual(identity.num_control_joints, 3)
+    self.assertEqual(identity.num_deformation_joints, 3)
+    self.assertFalse(identity.has_helper_joints)
+
+    empty = gnm_deformation_rig.DeformationRig.identity(
+        joint_names=(),
+        skinning_weights=_UntouchedWeights(),
+    )
+    self.assertEqual(empty.num_control_joints, 0)
+    self.assertEqual(empty.num_deformation_joints, 0)
+    self.assertFalse(empty.has_helper_joints)
+
+    helper = _make_helper_rig(_HELPER_WEIGHTS_NUMPY)
+    self.assertEqual(helper.num_control_joints, 3)
+    self.assertEqual(helper.num_deformation_joints, 6)
+    self.assertTrue(helper.has_helper_joints)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_collapsed_skinning_weights_with_helpers_sums_onto_control_joints(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(_HELPER_WEIGHTS_NUMPY, xnp)
+    rig = _make_helper_rig(weights)
+
+    collapsed = rig.collapsed_skinning_weights()
+
+    self.assertIsNot(collapsed, weights)
+    self.assertIs(enp.get_np_module(collapsed), xnp)
+    self.assertEqual(collapsed.dtype, weights.dtype)
+    self.assertEqual(tuple(collapsed.shape), (3, 4))
+    np.testing.assert_allclose(
+        np.asarray(collapsed), _EXPECTED_COLLAPSED_NUMPY, rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_array_equal(
+        np.asarray(rig.skinning_weights), _HELPER_WEIGHTS_NUMPY
+    )
+
+    is_jax = enp.lazy.is_jax_xnp(xnp)
+    alternate_dtype = xnp.float16 if is_jax else xnp.float64
+    alternate_weights = _to_backend_array(
+        _HELPER_WEIGHTS_NUMPY, xnp, dtype=alternate_dtype
+    )
+    alternate_collapsed = _make_helper_rig(
+        alternate_weights
+    ).collapsed_skinning_weights()
+    self.assertIs(enp.get_np_module(alternate_collapsed), xnp)
+    self.assertEqual(alternate_collapsed.dtype, alternate_weights.dtype)
+    tolerance = 1e-3 if is_jax else 1e-6
+    np.testing.assert_allclose(
+        np.asarray(alternate_collapsed),
+        _EXPECTED_COLLAPSED_NUMPY,
+        rtol=tolerance,
+        atol=tolerance,
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_collapsed_skinning_weights_without_helpers_returns_stored_object(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(_EXPECTED_COLLAPSED_NUMPY, xnp)
+    rig = gnm_deformation_rig.DeformationRig.identity(
+        ('root', 'spine', 'arm'), weights
+    )
+    self.assertIs(rig.collapsed_skinning_weights(), weights)
+
+  def test_collapsed_skinning_weights_without_helpers_returns_sentinel(
+      self,
+  ) -> None:
+    untouched = _UntouchedWeights()
+    rig = gnm_deformation_rig.DeformationRig.identity(
+        ('root', 'spine'), untouched
+    )
+    self.assertIs(rig.collapsed_skinning_weights(), untouched)
+
+  def test_collapsed_skinning_weights_unsupported_backend_raises(self) -> None:
+    rig = _make_helper_rig(_ObjectWithShape((6, 4)))
+    with self.assertRaisesRegex(TypeError, 'Cannot infer'):
+      rig.collapsed_skinning_weights()
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_without_twist_clears_twist_and_preserves_weights(
+      self, xnp: enp.NpModule
+  ) -> None:
+    weights = _to_backend_array(_HELPER_WEIGHTS_NUMPY, xnp)
+    rig = _make_helper_rig(weights)
+
+    no_twist = rig.without_twist()
+
+    self.assertIsNot(no_twist, rig)
+    self.assertEqual(no_twist.joint_names, rig.joint_names)
+    self.assertIs(no_twist.skinning_weights, rig.skinning_weights)
+    np.testing.assert_array_equal(
+        no_twist.control_joint_indices, rig.control_joint_indices
+    )
+    self.assertEqual(no_twist.twist_driver_indices.dtype, np.int32)
+    self.assertEqual(no_twist.twist_fractions.dtype, np.float32)
+    np.testing.assert_array_equal(
+        no_twist.twist_driver_indices,
+        [gnm_deformation_rig.NO_TWIST_DRIVER] * rig.num_deformation_joints,
+    )
+    np.testing.assert_array_equal(
+        no_twist.twist_fractions,
+        np.zeros(rig.num_deformation_joints, dtype=np.float32),
+    )
+    np.testing.assert_array_equal(
+        rig.twist_driver_indices, _HELPER_TWIST_DRIVERS
+    )
+    np.testing.assert_array_equal(
+        rig.twist_fractions, np.array(_HELPER_TWIST_FRACTIONS, dtype=np.float32)
+    )
+
+  @parameterized.product(
+      source_xnp=_XNP_MODULES,
+      target_xnp=_XNP_MODULES,
+  )
+  def test_to_xnp_converts_weights_to_target_backend_float32(
+      self, source_xnp: enp.NpModule, target_xnp: enp.NpModule
+  ) -> None:
+    is_source_jax = enp.lazy.is_jax_xnp(source_xnp)
+    source_dtype = source_xnp.float16 if is_source_jax else source_xnp.float64
+    source_weights = _to_backend_array(
+        _HELPER_WEIGHTS_NUMPY, source_xnp, dtype=source_dtype
+    )
+    rig = _make_helper_rig(source_weights)
+
+    converted = rig.to_xnp(target_xnp)
+
+    self.assertIsNot(converted, rig)
+    self.assertIs(enp.get_np_module(converted.skinning_weights), target_xnp)
+    self.assertEqual(converted.skinning_weights.dtype, target_xnp.float32)
+    tolerance = 1e-3 if is_source_jax else 1e-6
+    np.testing.assert_allclose(
+        np.asarray(converted.skinning_weights),
+        _HELPER_WEIGHTS_NUMPY,
+        rtol=tolerance,
+        atol=tolerance,
+    )
+    self.assertEqual(converted.joint_names, rig.joint_names)
+    np.testing.assert_array_equal(
+        converted.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        converted.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        converted.twist_fractions, rig.twist_fractions
+    )
+
+  def test_to_xnp_numpy_float32_returns_isolated_copy(self) -> None:
+    source_weights = _HELPER_WEIGHTS_NUMPY.copy()
+    rig = _make_helper_rig(source_weights)
+
+    converted = rig.to_xnp(np)
+    converted_weights = converted.skinning_weights
+
+    self.assertIsInstance(converted_weights, np.ndarray)
+    self.assertEqual(converted_weights.dtype, np.float32)
+    np.testing.assert_array_equal(converted_weights, _HELPER_WEIGHTS_NUMPY)
+    self.assertFalse(np.shares_memory(converted_weights, source_weights))
+    converted_weights[0, 0] = 99.0
+    np.testing.assert_array_equal(source_weights, _HELPER_WEIGHTS_NUMPY)
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      with_helpers=(False, True),
+  )
+  def test_deepcopy_creates_distinct_rig_with_equal_fields(
+      self, xnp: enp.NpModule, with_helpers: bool
+  ) -> None:
+    if with_helpers:
+      weights = _to_backend_array(_HELPER_WEIGHTS_NUMPY, xnp)
+      rig = _make_helper_rig(weights)
+    else:
+      weights = _to_backend_array(_EXPECTED_COLLAPSED_NUMPY, xnp)
+      rig = gnm_deformation_rig.DeformationRig.identity(
+          ('root', 'spine', 'arm'), weights
+      )
+
+    restored = copy.deepcopy(rig)
+
+    self.assertIsNot(restored, rig)
+    self.assertNotEqual(restored, rig)
+    self.assertEqual(restored.joint_names, rig.joint_names)
+    self.assertIs(enp.get_np_module(restored.skinning_weights), xnp)
+    self.assertEqual(restored.skinning_weights.dtype, weights.dtype)
+    np.testing.assert_array_equal(
+        np.asarray(restored.skinning_weights), np.asarray(weights)
+    )
+    np.testing.assert_array_equal(
+        restored.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        restored.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(restored.twist_fractions, rig.twist_fractions)
+    np.testing.assert_allclose(
+        np.asarray(restored.collapsed_skinning_weights()),
+        np.asarray(rig.collapsed_skinning_weights()),
+        rtol=1e-6,
+        atol=1e-6,
+    )
 
 
 if __name__ == '__main__':

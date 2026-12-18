@@ -28,7 +28,10 @@ Shape dimensions are denoted:
 
 from collections.abc import Sequence
 import dataclasses
+from typing import Self
 
+from etils import enp
+from gnm.shape import gnm_common
 from gnm.shape import gnm_typing
 import numpy as np
 import numpy.typing as npt
@@ -273,3 +276,140 @@ class DeformationRig:
     object.__setattr__(self, 'control_joint_indices', control_joint_indices)
     object.__setattr__(self, 'twist_driver_indices', twist_driver_indices)
     object.__setattr__(self, 'twist_fractions', twist_fractions)
+
+  @classmethod
+  def identity(
+      cls,
+      joint_names: Sequence[str],
+      skinning_weights: enpt.FloatArray['J V'],
+  ) -> Self:
+    """Creates a rig without helper joints or twist.
+
+    Every row follows itself, every twist driver is `NO_TWIST_DRIVER`, and
+    every twist fraction is 0. `skinning_weights` is stored as the object
+    passed in, without being accessed or checked against `joint_names`.
+
+    Args:
+      joint_names: Control joint names, length J.
+      skinning_weights: Float array of skinning weights over the control joints
+        on any backend, shape (J, V).
+
+    Returns:
+      An identity `DeformationRig` with D == J and no twist.
+
+    Raises:
+      ValueError: If `joint_names` is a single string or holds an entry that is
+        not a string.
+    """
+    num_joints = len(joint_names)
+    return cls(
+        joint_names=joint_names,
+        skinning_weights=skinning_weights,
+        control_joint_indices=np.arange(num_joints, dtype=np.int32),
+        twist_driver_indices=np.full(
+            num_joints, NO_TWIST_DRIVER, dtype=np.int32
+        ),
+        twist_fractions=np.zeros(num_joints, dtype=np.float32),
+    )
+
+  @property
+  def num_control_joints(self) -> int:
+    """Number of control joints J."""
+    return _count_leading_control_joints(self.control_joint_indices)
+
+  @property
+  def num_deformation_joints(self) -> int:
+    """Number of deformation joints D."""
+    return len(self.joint_names)
+
+  @property
+  def has_helper_joints(self) -> bool:
+    """Whether the rig contains any helper joints (D > J)."""
+    return self.num_deformation_joints > self.num_control_joints
+
+  def collapsed_skinning_weights(self) -> enpt.FloatArray['J V']:
+    """Computes the (J, V) skinning weights collapsed onto control joints.
+
+    Row `j` is the sum of row `j` and every helper row whose
+    `control_joint_indices` entry equals `j`. When the rig has no helper
+    joints, returns the stored `skinning_weights` object directly without copy
+    or conversion.
+
+    Returns:
+      The (J, V) skinning weights on the backend and dtype (and, on PyTorch,
+      device) of `skinning_weights`.
+
+    Raises:
+      TypeError: If the rig has helper joints and `skinning_weights` is not a
+        NumPy, JAX, TensorFlow, or PyTorch array.
+    """
+    if not self.has_helper_joints:
+      return self.skinning_weights
+
+    weights = self.skinning_weights
+    num_control_joints = self.num_control_joints
+    indices = self.control_joint_indices
+    xnp = enp.get_np_module(weights)
+    if enp.lazy.is_tf_xnp(xnp):
+      tf = enp.lazy.tf
+      return tf.math.unsorted_segment_sum(
+          weights,
+          tf.constant(indices, dtype=tf.int32),
+          num_segments=num_control_joints,
+      )
+    if enp.lazy.is_jax_xnp(xnp):
+      return (
+          weights[:num_control_joints]
+          .at[indices[num_control_joints:]]
+          .add(weights[num_control_joints:])
+      )
+    if enp.lazy.is_np_xnp(xnp):
+      collapsed = np.array(weights[:num_control_joints], copy=True)
+      np.add.at(
+          collapsed,
+          indices[num_control_joints:],
+          weights[num_control_joints:],
+      )
+      return collapsed
+    if enp.lazy.is_torch_xnp(xnp):
+      helper_indices = gnm_common.asarray_like(
+          indices[num_control_joints:], weights, dtype=np.int64
+      )
+      return weights[:num_control_joints].index_add(
+          0, helper_indices, weights[num_control_joints:]
+      )
+    raise TypeError(f'Unsupported array backend for skinning_weights: {xnp!r}.')
+
+  def without_twist(self) -> Self:
+    """Returns a rig with the same joints and weights, and all twist removed."""
+    num_deformation_joints = self.num_deformation_joints
+    return dataclasses.replace(
+        self,
+        twist_driver_indices=np.full(
+            num_deformation_joints, NO_TWIST_DRIVER, dtype=np.int32
+        ),
+        twist_fractions=np.zeros(num_deformation_joints, dtype=np.float32),
+    )
+
+  def to_xnp(self, xnp: enp.NpModule) -> Self:
+    """Returns a rig with `skinning_weights` converted to float32 on `xnp`.
+
+    This reads `skinning_weights` and is intended for concrete weights only.
+    The returned weights are copied and share no memory with the source rig's
+    weights. When `skinning_weights` is a PyTorch tensor, it is detached and
+    moved to the CPU before copying, so the returned weights are not part of its
+    autograd graph while the source rig and tensor remain unchanged. When `xnp`
+    is `torch`, the returned weights are a float32 CPU tensor with
+    `requires_grad=False`. The static fields are unchanged.
+
+    Args:
+      xnp: Target array module (for example `numpy`, `jax.numpy`,
+        `enp.lazy.tnp`, or `torch`).
+
+    Returns:
+      A new `DeformationRig` whose `skinning_weights` is a float32 array of
+      `xnp` (on the CPU with `requires_grad=False` when `xnp` is `torch`).
+    """
+    weights_numpy = gnm_common.to_numpy(self.skinning_weights, dtype=np.float32)
+    weights = xnp.asarray(weights_numpy, dtype=xnp.float32)
+    return dataclasses.replace(self, skinning_weights=weights)
