@@ -12,13 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Deformation rig and swing-twist helpers for GNM.
+"""Deformation rig, swing-twist, and deformation joint transforms for GNM.
 
 A deformation rig describes the D skinning joints of a GNM body model and how
 they follow the J control joints of its kinematic skeleton. The first J rows
 correspond to the control joints in order; any remaining rows (indices J..D-1)
 are helper joints that follow one control joint and may carry a fraction of a
-control joint's twist. Also provides gradient-safe swing-twist angle extraction.
+control joint's twist. Also provides gradient-safe swing-twist angle extraction
+and world-space transform computation for deformation joints.
 
 Shape dimensions are denoted:
 * J: Number of control joints.
@@ -658,3 +659,176 @@ def twist_angles[ArrayT: Any](
   # Keep the signed real part (double cover) so unwrapped twists cross +-pi
   # smoothly and lie in [-2 * pi, 2 * pi].
   return 2.0 * xnp.arctan2(along_axis, real)
+
+
+def _with_rotation_blocks[ArrayT: Any](
+    transforms: jt.Float[ArrayT, '... 4 4'],
+    rotation_blocks: jt.Float[ArrayT, '... 3 3'],
+    xnp: enp.NpModule,
+) -> jt.Float[ArrayT, '... 4 4']:
+  """Returns 4x4 transforms with their upper-left 3x3 rotation blocks set."""
+  top_rows = xnp.concatenate(
+      [rotation_blocks, transforms[..., :3, 3:4]], axis=-1
+  )
+  return xnp.concatenate([top_rows, transforms[..., 3:4, :]], axis=-2)
+
+
+# `bone_aligned_template_joint_orientations` is annotated with `Any`, like
+# `axes` of `twist_angles`: it may be on the backend of `joint_transforms` or a
+# NumPy array.
+def deformation_joint_transforms_world[ArrayT: Any](
+    joint_transforms: jt.Float[ArrayT, '... J 4 4'],
+    rotations: jt.Float[ArrayT, '... J 3'],
+    bone_aligned_template_joint_orientations: jt.Float[Any, 'J 3 3'] | None,
+    deformation_rig: DeformationRig,
+) -> jt.Float[ArrayT, '... D 4 4']:
+  """Computes world-space 4x4 transforms of the deformation joints.
+
+  Each deformation joint `d` is attached to a control joint
+  `c = control_joint_indices[d]`: each control joint (`0..J-1`) maps to itself
+  (`c == d`), while each helper joint (`J..D-1`) maps to its parent (proximal)
+  control joint. Deformation joint `d` starts from the world-space transform of
+  `c` (keeping its translation column and bottom row) and multiplies its 3x3
+  rotation block on the right by a twist rotation about the bone axis of `c`
+  (the third column of `bone_aligned_template_joint_orientations[c]`). Rows
+  without a twist driver receive no twist and equal the transform of `c`. A row
+  with driver `k` twists by `(twist_fractions[d] - 1) * twist_angle` when
+  `k == c`, and by `twist_fractions[d] * twist_angle` otherwise, where
+  `twist_angle` is the twist of `rotations[..., k, :]` about the bone axis of
+  `c`.
+
+  Each returned transform maps the rest frame of control joint `c`
+  (world-aligned axes with origin at that joint) to world space, so linear
+  blend skinning uses control joint positions gathered by
+  `control_joint_indices`.
+
+  Args:
+    joint_transforms: Local-to-world 4x4 transforms of the control joints, shape
+      `(..., J, 4, 4)`, as a NumPy array, JAX array, TensorFlow tensor, or
+      PyTorch tensor.
+    rotations: World-aligned axis-angle rotations of the control joints, shape
+      `(..., J, 3)`, matching the batch shape and dtype (and, on PyTorch,
+      device) of `joint_transforms`. On TensorFlow, `rotations` may be a
+      `tf.Variable`.
+    bone_aligned_template_joint_orientations: Bone-aligned orientation matrices
+      of the control joints, shape `(J, 3, 3)`, whose third columns are the bone
+      axes, or `None`. May be an array of the same backend as `joint_transforms`
+      or a NumPy array. On NumPy, JAX, and TensorFlow, orientations are cast to
+      the dtype of `joint_transforms`; on PyTorch, a NumPy array is converted to
+      a tensor with the dtype and on the device of `joint_transforms` while a
+      PyTorch tensor is used as given (matching the dtype and device of
+      `joint_transforms`). Passing `None` is allowed only when `deformation_rig`
+      has no twist drivers.
+    deformation_rig: Rig describing how the D deformation joints map to and
+      twist with the J control joints. Only its static fields are read; its
+      skinning weights are never accessed.
+
+  Returns:
+    World-space 4x4 transforms of the deformation joints, shape
+    `(..., D, 4, 4)`, on the backend and dtype (and, on PyTorch, device) of
+    `joint_transforms`. When the rig has no helper joints and no twist drivers,
+    returns `joint_transforms` itself without computing anything.
+
+  Raises:
+    ValueError: If `deformation_rig` has any twist driver and
+      `bone_aligned_template_joint_orientations` is `None`.
+  """
+  control_joint_indices = deformation_rig.control_joint_indices
+  twist_driver_indices = deformation_rig.twist_driver_indices
+  has_driver = twist_driver_indices != NO_TWIST_DRIVER
+  has_any_driver = bool(np.any(has_driver))
+
+  if not has_any_driver and not deformation_rig.has_helper_joints:
+    return joint_transforms
+
+  xnp = enp.get_np_module(joint_transforms)
+  is_tensorflow = enp.lazy.is_tf_xnp(xnp)
+  is_torch = enp.lazy.is_torch_xnp(xnp)
+
+  if not has_any_driver:
+    return gnm_common.take(
+        joint_transforms,
+        gnm_common.asarray_like(
+            control_joint_indices, joint_transforms, dtype=np.int32
+        ),
+        axis=-3,
+        xnp=xnp,
+    )
+
+  if bone_aligned_template_joint_orientations is None:
+    raise ValueError(
+        'bone_aligned_template_joint_orientations is required when'
+        ' deformation_rig has twist drivers.'
+    )
+
+  # NumPy dtype of the twist scales before they are converted to the backend:
+  # the dtype of `joint_transforms`, except on PyTorch. `etils.enp` has no NumPy
+  # dtype for some PyTorch dtypes, such as `torch.bfloat16`, so there the scales
+  # are computed in float64, which holds the float32 twist fractions exactly,
+  # and `asarray_like` casts them to the dtype of `joint_transforms` below.
+  numpy_dtype = (
+      np.dtype(np.float64)
+      if is_torch
+      else enp.lazy.as_np_dtype(joint_transforms.dtype)
+  )
+
+  followed_indices = control_joint_indices[has_driver]
+  driver_indices = twist_driver_indices[has_driver]
+  is_self_driven = driver_indices == followed_indices
+  twist_scales_numpy = deformation_rig.twist_fractions[has_driver].astype(
+      numpy_dtype
+  ) - is_self_driven.astype(numpy_dtype)
+
+  followed_indices_backend = gnm_common.asarray_like(
+      followed_indices, joint_transforms, dtype=np.int32
+  )
+  driver_indices_backend = gnm_common.asarray_like(
+      driver_indices, joint_transforms, dtype=np.int32
+  )
+
+  bone_axes = bone_aligned_template_joint_orientations[:, :, 2]
+  if is_tensorflow:
+    tf = enp.lazy.tf
+    bone_axes = tf.cast(bone_axes, dtype=joint_transforms.dtype)
+    twist_scales = tf.constant(twist_scales_numpy, dtype=joint_transforms.dtype)
+  elif is_torch:
+    if enp.lazy.is_np(bone_axes):
+      bone_axes = gnm_common.asarray_like(bone_axes, joint_transforms)
+    twist_scales = gnm_common.asarray_like(twist_scales_numpy, joint_transforms)
+  else:
+    bone_axes = xnp.asarray(bone_axes, dtype=numpy_dtype)
+    twist_scales = xnp.asarray(twist_scales_numpy, dtype=numpy_dtype)
+
+  axes = gnm_common.take(bone_axes, followed_indices_backend, axis=0, xnp=xnp)
+  driver_rotations = gnm_common.take(
+      rotations, driver_indices_backend, axis=-2, xnp=xnp
+  )
+  driver_twists = twist_angles(driver_rotations, axes)
+  twists = twist_scales * driver_twists
+  twist_matrices = gnm_common.axis_angle_to_rotation_matrix(
+      axes * twists[..., None]
+  )
+
+  followed_transforms = gnm_common.take(
+      joint_transforms, followed_indices_backend, axis=-3, xnp=xnp
+  )
+  twisted_rotations = followed_transforms[..., :3, :3] @ twist_matrices
+  twisted_transforms = _with_rotation_blocks(
+      followed_transforms, twisted_rotations, xnp
+  )
+
+  num_control_joints = deformation_rig.num_control_joints
+  output_indices = np.where(
+      has_driver,
+      num_control_joints + np.cumsum(has_driver, dtype=np.int32) - 1,
+      control_joint_indices,
+  )
+  combined_transforms = xnp.concatenate(
+      [joint_transforms, twisted_transforms], axis=-3
+  )
+  return gnm_common.take(
+      combined_transforms,
+      gnm_common.asarray_like(output_indices, joint_transforms, dtype=np.int32),
+      axis=-3,
+      xnp=xnp,
+  )
