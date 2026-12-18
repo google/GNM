@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import io
 from typing import NoReturn
+import warnings
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -162,6 +163,32 @@ class _UntouchedWeights:
 
   def __getattr__(self, name: str) -> NoReturn:
     raise AssertionError(f'Unexpected attribute access: {name}')
+
+
+def _make_leaf_torch_weights() -> torch.Tensor:
+  return torch.tensor(
+      _HELPER_WEIGHTS_NUMPY, dtype=torch.float32, requires_grad=True
+  )
+
+
+def _make_non_leaf_torch_weights() -> torch.Tensor:
+  base = torch.tensor(
+      _HELPER_WEIGHTS_NUMPY, dtype=torch.float32, requires_grad=True
+  )
+  non_leaf = base * 2.0
+  non_leaf.retain_grad()
+  return non_leaf
+
+
+_TORCH_GRAD_WEIGHT_CASES = (
+    ('leaf', _make_leaf_torch_weights, _HELPER_WEIGHTS_NUMPY, False),
+    (
+        'non_leaf',
+        _make_non_leaf_torch_weights,
+        2.0 * _HELPER_WEIGHTS_NUMPY,
+        True,
+    ),
+)
 
 
 class DeformationRigTest(parameterized.TestCase):
@@ -1197,6 +1224,238 @@ class DeformationRigTest(parameterized.TestCase):
         tf_flat[f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'],
         _HELPER_WEIGHTS_NUMPY,
     )
+
+  @parameterized.named_parameters(
+      ('leaf', _make_leaf_torch_weights, 1.0, True),
+      ('non_leaf', _make_non_leaf_torch_weights, 2.0, False),
+  )
+  def test_pytorch_collapsed_skinning_weights_matches_expected_gradients(
+      self,
+      make_weights: Callable[[], torch.Tensor],
+      scale: float,
+      expect_is_leaf: bool,
+  ) -> None:
+    coefficients = torch.tensor(_LOSS_COEFFICIENTS_NUMPY, dtype=torch.float32)
+    weights = make_weights()
+    self.assertEqual(weights.is_leaf, expect_is_leaf)
+    rig = _make_helper_rig(weights)
+    collapsed = rig.collapsed_skinning_weights()
+
+    self.assertIsNot(collapsed, weights)
+    self.assertIs(enp.get_np_module(collapsed), torch)
+    self.assertEqual(collapsed.dtype, torch.float32)
+    self.assertEqual(collapsed.device, weights.device)
+    self.assertTrue(collapsed.requires_grad)
+    np.testing.assert_allclose(
+        collapsed.detach().numpy(),
+        scale * _EXPECTED_COLLAPSED_NUMPY,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    (coefficients * collapsed).sum().backward()
+    self.assertIsNotNone(weights.grad)
+    np.testing.assert_allclose(
+        weights.grad.detach().numpy(),
+        _EXPECTED_GRADIENT_NUMPY,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIs(rig.skinning_weights, weights)
+    self.assertTrue(weights.requires_grad)
+    np.testing.assert_array_equal(
+        weights.detach().numpy(), scale * _HELPER_WEIGHTS_NUMPY
+    )
+
+  def test_pytorch_collapsed_skinning_weights_non_leaf_propagates_to_base(
+      self,
+  ) -> None:
+    coefficients = torch.tensor(_LOSS_COEFFICIENTS_NUMPY, dtype=torch.float32)
+    base_weights = _make_leaf_torch_weights()
+    non_leaf_weights = base_weights * 2.0
+    collapsed = _make_helper_rig(non_leaf_weights).collapsed_skinning_weights()
+
+    (coefficients * collapsed).sum().backward()
+    self.assertIsNotNone(base_weights.grad)
+    np.testing.assert_allclose(
+        base_weights.grad.detach().numpy(),
+        2.0 * _EXPECTED_GRADIENT_NUMPY,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_TORCH_GRAD_WEIGHT_CASES)
+  def test_pytorch_to_flat_dict_returns_isolated_copy_keeping_requires_grad(
+      self,
+      make_weights: Callable[[], torch.Tensor],
+      expected_numpy: np.ndarray,
+      expect_grad_fn: bool,
+  ) -> None:
+    weights = make_weights()
+    rig = _make_helper_rig(weights)
+    flat_weights = rig.to_flat_dict()[
+        f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'
+    ]
+    self.assertIsInstance(flat_weights, np.ndarray)
+    self.assertEqual(flat_weights.dtype, np.float32)
+    self.assertTrue(flat_weights.flags.owndata)
+    self.assertIsNone(flat_weights.base)
+    np.testing.assert_array_equal(flat_weights, expected_numpy)
+
+    flat_weights[:] = -99.0
+    self.assertIs(rig.skinning_weights, weights)
+    self.assertTrue(weights.requires_grad)
+    self.assertEqual(weights.grad_fn is not None, expect_grad_fn)
+    np.testing.assert_array_equal(weights.detach().numpy(), expected_numpy)
+
+  @parameterized.product(
+      target_xnp=_XNP_MODULES,
+      weight_case=(
+          (_make_leaf_torch_weights, _HELPER_WEIGHTS_NUMPY, False),
+          (_make_non_leaf_torch_weights, 2.0 * _HELPER_WEIGHTS_NUMPY, True),
+      ),
+  )
+  def test_pytorch_to_xnp_converts_weights_without_altering_source_grad(
+      self,
+      target_xnp: enp.NpModule,
+      weight_case: tuple[Callable[[], torch.Tensor], np.ndarray, bool],
+  ) -> None:
+    make_weights, expected_numpy, expect_grad_fn = weight_case
+    source_weights = make_weights()
+    rig = _make_helper_rig(source_weights)
+    converted = rig.to_xnp(target_xnp)
+
+    self.assertIsNot(converted, rig)
+    self.assertIs(enp.get_np_module(converted.skinning_weights), target_xnp)
+    self.assertEqual(converted.skinning_weights.dtype, target_xnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(converted.skinning_weights),
+        expected_numpy,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIs(rig.skinning_weights, source_weights)
+    self.assertTrue(source_weights.requires_grad)
+    self.assertEqual(source_weights.grad_fn is not None, expect_grad_fn)
+    np.testing.assert_array_equal(
+        source_weights.detach().numpy(), expected_numpy
+    )
+
+  @parameterized.named_parameters(
+      ('leaf', _make_leaf_torch_weights, _HELPER_WEIGHTS_NUMPY),
+      ('non_leaf', _make_non_leaf_torch_weights, 2.0 * _HELPER_WEIGHTS_NUMPY),
+  )
+  def test_pytorch_to_xnp_to_pytorch_detaches_on_cpu(
+      self,
+      make_weights: Callable[[], torch.Tensor],
+      expected_numpy: np.ndarray,
+  ) -> None:
+    source_weights = make_weights()
+    converted = _make_helper_rig(source_weights).to_xnp(torch)
+
+    self.assertIsInstance(converted.skinning_weights, torch.Tensor)
+    self.assertEqual(converted.skinning_weights.device.type, 'cpu')
+    self.assertFalse(converted.skinning_weights.requires_grad)
+    self.assertIsNone(converted.skinning_weights.grad_fn)
+    np.testing.assert_allclose(
+        converted.skinning_weights.numpy(), expected_numpy, rtol=1e-6, atol=1e-6
+    )
+
+  @parameterized.named_parameters(
+      ('numpy_to_pytorch', np, enp.lazy.torch),
+      ('pytorch_to_numpy', enp.lazy.torch, np),
+      ('pytorch_to_pytorch', enp.lazy.torch, enp.lazy.torch),
+  )
+  def test_pytorch_to_xnp_shares_no_memory(
+      self, source_xnp: enp.NpModule, target_xnp: enp.NpModule
+  ) -> None:
+    source = _to_backend_array(_HELPER_WEIGHTS_NUMPY.copy(), source_xnp)
+    rig = _make_helper_rig(source)
+    converted = rig.to_xnp(target_xnp)
+
+    self.assertIsNot(converted.skinning_weights, source)
+    converted.skinning_weights[0, 0] = 99.0
+    np.testing.assert_array_equal(
+        gnm_common.to_numpy(source), _HELPER_WEIGHTS_NUMPY
+    )
+
+    converted_second = rig.to_xnp(target_xnp)
+    source[0, 1] = -99.0
+    np.testing.assert_array_equal(
+        gnm_common.to_numpy(converted_second.skinning_weights),
+        _HELPER_WEIGHTS_NUMPY,
+    )
+
+  def test_pytorch_to_xnp_from_jax_raises_no_warning(self) -> None:
+    rig = _make_helper_rig(jnp.asarray(_HELPER_WEIGHTS_NUMPY))
+    with warnings.catch_warnings(record=True) as caught_warnings:
+      warnings.simplefilter('always')
+      converted = rig.to_xnp(torch)
+
+    self.assertEmpty(caught_warnings)
+    self.assertIsInstance(converted.skinning_weights, torch.Tensor)
+    self.assertEqual(converted.skinning_weights.dtype, torch.float32)
+    self.assertEqual(converted.skinning_weights.device.type, 'cpu')
+    self.assertFalse(converted.skinning_weights.requires_grad)
+    np.testing.assert_array_equal(
+        converted.skinning_weights.numpy(), _HELPER_WEIGHTS_NUMPY
+    )
+
+  def test_pytorch_cuda_preserves_device_for_collapse_and_detaches_on_export(
+      self,
+  ) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    weights = torch.tensor(
+        _HELPER_WEIGHTS_NUMPY,
+        dtype=torch.float32,
+        device='cuda',
+        requires_grad=True,
+    )
+    rig = _make_helper_rig(weights)
+
+    collapsed = rig.collapsed_skinning_weights()
+    self.assertEqual(collapsed.device, weights.device)
+    self.assertEqual(collapsed.dtype, torch.float32)
+    np.testing.assert_allclose(
+        collapsed.detach().cpu().numpy(),
+        _EXPECTED_COLLAPSED_NUMPY,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    coefficients = torch.tensor(
+        _LOSS_COEFFICIENTS_NUMPY, dtype=torch.float32, device='cuda'
+    )
+    (coefficients * collapsed).sum().backward()
+    self.assertIsNotNone(weights.grad)
+    self.assertEqual(weights.grad.device, weights.device)
+    np.testing.assert_allclose(
+        weights.grad.detach().cpu().numpy(),
+        _EXPECTED_GRADIENT_NUMPY,
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    flat_weights = rig.to_flat_dict()[
+        f'{gnm_deformation_rig.KEY_PREFIX}skinning_weights'
+    ]
+    np.testing.assert_array_equal(flat_weights, _HELPER_WEIGHTS_NUMPY)
+
+    numpy_rig = rig.to_xnp(np)
+    np.testing.assert_array_equal(
+        numpy_rig.skinning_weights, _HELPER_WEIGHTS_NUMPY
+    )
+
+    cpu_torch_rig = rig.to_xnp(torch)
+    self.assertEqual(cpu_torch_rig.skinning_weights.device.type, 'cpu')
+    self.assertFalse(cpu_torch_rig.skinning_weights.requires_grad)
+    np.testing.assert_array_equal(
+        cpu_torch_rig.skinning_weights.numpy(), _HELPER_WEIGHTS_NUMPY
+    )
+    self.assertEqual(weights.device.type, 'cuda')
+    self.assertTrue(weights.requires_grad)
 
 
 _Z_AXIS = np.array([0.0, 0.0, 1.0], dtype=np.float32)
