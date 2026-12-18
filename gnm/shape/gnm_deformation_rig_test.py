@@ -14,7 +14,7 @@
 
 """Tests for the GNM deformation rig."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import copy
 import dataclasses
 import io
@@ -23,6 +23,7 @@ from typing import NoReturn
 from absl.testing import absltest
 from absl.testing import parameterized
 from etils import enp
+from gnm.shape import gnm_common
 from gnm.shape import gnm_deformation_rig
 import jax
 import numpy as np
@@ -900,6 +901,296 @@ class DeformationRigTest(parameterized.TestCase):
 
     with self.assertRaisesRegex(ValueError, override_field):
       gnm_deformation_rig.DeformationRig.from_flat_dict(flat)
+
+
+_Z_AXIS = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+
+def _unit_vector(components: Sequence[float]) -> np.ndarray:
+  vector = np.array(components, dtype=np.float32)
+  return vector / np.linalg.norm(vector)
+
+
+def _compose_twist_then_swing(
+    twist_axis: np.ndarray,
+    twist_angle: float,
+    swing_vector: np.ndarray,
+) -> np.ndarray:
+  """Returns the axis-angle vector for `twist` followed by `swing`."""
+  twist_matrix = gnm_common.axis_angle_to_rotation_matrix(
+      (twist_angle * twist_axis).astype(np.float32)
+  )
+  swing_matrix = gnm_common.axis_angle_to_rotation_matrix(
+      swing_vector.astype(np.float32)
+  )
+  return gnm_common.rotation_matrix_to_axis_angles(swing_matrix @ twist_matrix)
+
+
+def _compose_unwrapped_twist_then_swing(
+    twist_axis: np.ndarray,
+    twist_angle: float,
+    swing_vector: np.ndarray,
+) -> np.ndarray:
+  """Returns an unwrapped axis-angle vector for `twist` followed by `swing`."""
+  twist_half_angle = 0.5 * twist_angle
+  twist_real = float(np.cos(twist_half_angle))
+  twist_imaginary = float(np.sin(twist_half_angle)) * twist_axis.astype(
+      np.float64
+  )
+
+  swing_float64 = swing_vector.astype(np.float64)
+  swing_norm = float(np.linalg.norm(swing_float64))
+  if swing_norm > 0.0:
+    swing_half_angle = 0.5 * swing_norm
+    swing_real = float(np.cos(swing_half_angle))
+    swing_imaginary = (
+        float(np.sin(swing_half_angle)) / swing_norm
+    ) * swing_float64
+  else:
+    swing_real = 1.0
+    swing_imaginary = np.zeros(3, dtype=np.float64)
+
+  real = swing_real * twist_real - float(
+      np.dot(swing_imaginary, twist_imaginary)
+  )
+  imaginary = (
+      swing_real * twist_imaginary
+      + twist_real * swing_imaginary
+      + np.cross(swing_imaginary, twist_imaginary)
+  )
+  imaginary_norm = float(np.linalg.norm(imaginary))
+  if imaginary_norm == 0.0:
+    return np.zeros(3, dtype=np.float32)
+  angle = 2.0 * float(np.arctan2(imaginary_norm, real))
+  return ((angle / imaginary_norm) * imaginary).astype(np.float32)
+
+
+class TwistAnglesTest(parameterized.TestCase):
+  """Tests for twist_angles."""
+
+  @parameterized.product(
+      xnp=_XNP_MODULES,
+      case=(
+          ([0.0, 0.0, 0.0], 0.0),
+          ([0.0, 0.0, 0.4], 0.4),
+          ([0.0, 0.0, -0.4], -0.4),
+          ([0.7, -0.3, 0.0], 0.0),
+          ([0.0, 0.0, np.pi], np.pi),
+          ([0.0, 0.0, -np.pi], -np.pi),
+          ([0.0, 0.0, 1.5 * np.pi], 1.5 * np.pi),
+          ([0.0, 0.0, -1.5 * np.pi], -1.5 * np.pi),
+          ([0.0, 0.0, 2.5 * np.pi], -1.5 * np.pi),
+          ([0.0, 0.0, -2.5 * np.pi], 1.5 * np.pi),
+          ([0.0, 0.0, 1e-4], 1e-4),
+          ([0.0, 0.0, -1e-7], -1e-7),
+      ),
+  )
+  def test_extracts_twist_angles_for_z_axis_rotations(
+      self,
+      xnp: enp.NpModule,
+      case: tuple[Sequence[float], float],
+  ) -> None:
+    rotation, expected = case
+    rotations = _to_backend_array(np.array(rotation, dtype=np.float32), xnp)
+    axes = _to_backend_array(_Z_AXIS, xnp)
+
+    angle = gnm_deformation_rig.twist_angles(rotations, axes)
+
+    self.assertIs(enp.get_np_module(angle), xnp)
+    self.assertEqual(angle.dtype, rotations.dtype)
+    self.assertEqual(tuple(angle.shape), ())
+    np.testing.assert_allclose(
+        np.asarray(angle), expected, rtol=1e-5, atol=1e-12
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_extracts_pure_twists_and_zeros_swings_for_non_z_axes(
+      self, xnp: enp.NpModule
+  ) -> None:
+    axis_x = _unit_vector([1.0, 0.0, 0.0])
+    axis_y = _unit_vector([0.0, 1.0, 0.0])
+    axis_diagonal = _unit_vector([1.0, 2.0, -2.0])
+    orthogonal_to_diagonal = _unit_vector([2.0, -1.0, 0.0])
+
+    rotations_numpy = np.stack(
+        [
+            0.65 * axis_x,
+            -1.2 * axis_y,
+            0.85 * axis_diagonal,
+            (1.4 * np.pi) * axis_diagonal,
+            0.9 * orthogonal_to_diagonal,
+            np.zeros(3, dtype=np.float32),
+        ],
+        axis=0,
+    ).astype(np.float32)
+    axes_numpy = np.stack(
+        [
+            axis_x,
+            axis_y,
+            axis_diagonal,
+            axis_diagonal,
+            axis_diagonal,
+            axis_diagonal,
+        ],
+        axis=0,
+    ).astype(np.float32)
+    expected = np.array(
+        [0.65, -1.2, 0.85, 1.4 * np.pi, 0.0, 0.0], dtype=np.float32
+    )
+
+    angles = gnm_deformation_rig.twist_angles(
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(axes_numpy, xnp),
+    )
+
+    self.assertIs(enp.get_np_module(angles), xnp)
+    self.assertEqual(tuple(angles.shape), (6,))
+    np.testing.assert_allclose(np.asarray(angles), expected, atol=1e-5)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_recovers_twist_from_twist_followed_by_swing(
+      self, xnp: enp.NpModule
+  ) -> None:
+    axis_diagonal = _unit_vector([1.0, 2.0, -2.0])
+    orthogonal_swing = 0.8 * _unit_vector([2.0, -1.0, 0.0])
+    rotations_numpy = np.stack(
+        [
+            _compose_twist_then_swing(
+                _Z_AXIS, 0.4, np.array([0.7, -0.3, 0.0], dtype=np.float32)
+            ),
+            _compose_twist_then_swing(axis_diagonal, -0.6, orthogonal_swing),
+        ],
+        axis=0,
+    )
+    axes_numpy = np.stack([_Z_AXIS, axis_diagonal], axis=0)
+
+    angles = gnm_deformation_rig.twist_angles(
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(axes_numpy, xnp),
+    )
+
+    self.assertIs(enp.get_np_module(angles), xnp)
+    self.assertEqual(angles.dtype, xnp.float32)
+    np.testing.assert_allclose(np.asarray(angles), [0.4, -0.6], atol=1e-5)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_near_zero_and_taylor_boundary_continuity(
+      self, xnp: enp.NpModule
+  ) -> None:
+    magnitudes = np.array(
+        [0.0, 1e-7, 1e-5, 1e-3, 0.006, 0.0063245, 0.0063246, 0.007, 0.02],
+        dtype=np.float32,
+    )
+    axis = _unit_vector([1.0, -2.0, 2.0])
+    rotations = _to_backend_array(magnitudes[:, None] * axis[None, :], xnp)
+
+    angles = gnm_deformation_rig.twist_angles(
+        rotations, _to_backend_array(axis, xnp)
+    )
+
+    self.assertEqual(angles.dtype, rotations.dtype)
+    np.testing.assert_allclose(
+        np.asarray(angles), magnitudes, rtol=1e-5, atol=1e-12
+    )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_continuity_across_half_turn(self, xnp: enp.NpModule) -> None:
+    expected = np.array(
+        [
+            -1.3 * np.pi,
+            -1.05 * np.pi,
+            -np.pi,
+            -0.95 * np.pi,
+            0.95 * np.pi,
+            np.pi,
+            1.05 * np.pi,
+            1.3 * np.pi,
+        ],
+        dtype=np.float32,
+    )
+    swing_vector = np.array([0.8, -0.4, 0.0], dtype=np.float32)
+    rotations_numpy = np.stack(
+        [
+            _compose_unwrapped_twist_then_swing(
+                _Z_AXIS, float(twist_angle), swing_vector
+            )
+            for twist_angle in expected
+        ],
+        axis=0,
+    )
+
+    angles = gnm_deformation_rig.twist_angles(
+        _to_backend_array(rotations_numpy, xnp),
+        _to_backend_array(_Z_AXIS, xnp),
+    )
+
+    self.assertEqual(angles.dtype, xnp.float32)
+    np.testing.assert_allclose(np.asarray(angles), expected, atol=1e-5)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_broadcasts_axes_and_rotations(self, xnp: enp.NpModule) -> None:
+    axis_a = _unit_vector([0.0, 0.0, 1.0])
+    axis_b = _unit_vector([1.0, 0.0, 0.0])
+    axis_c = _unit_vector([1.0, 2.0, -2.0])
+    axes_per_joint = np.stack([axis_a, axis_b, axis_c], axis=0).astype(
+        np.float32
+    )
+    axes_backend = _to_backend_array(axes_per_joint, xnp)
+
+    rotations_batched = np.array(
+        [
+            [0.4 * axis_a, 0.2 * axis_b, -0.7 * axis_c],
+            [-0.1 * axis_a, 0.5 * axis_b, 1.5 * np.pi * axis_c],
+        ],
+        dtype=np.float32,
+    )
+    angles_batched = gnm_deformation_rig.twist_angles(
+        _to_backend_array(rotations_batched, xnp), axes_backend
+    )
+    self.assertEqual(tuple(angles_batched.shape), (2, 3))
+    np.testing.assert_allclose(
+        np.asarray(angles_batched),
+        [[0.4, 0.2, -0.7], [-0.1, 0.5, 1.5 * np.pi]],
+        atol=1e-5,
+    )
+
+    angles_single_axis = gnm_deformation_rig.twist_angles(
+        _to_backend_array(
+            np.array(
+                [
+                    [[0.0, 0.0, 0.3], [0.0, 0.0, -0.5], [0.4, -0.2, 0.0]],
+                    [[0.0, 0.0, 0.0], [0.0, 0.0, 1.2], [0.0, 0.0, 1.5 * np.pi]],
+                ],
+                dtype=np.float32,
+            ),
+            xnp,
+        ),
+        _to_backend_array(_Z_AXIS, xnp),
+    )
+    self.assertEqual(tuple(angles_single_axis.shape), (2, 3))
+    np.testing.assert_allclose(
+        np.asarray(angles_single_axis),
+        [[0.3, -0.5, 0.0], [0.0, 1.2, 1.5 * np.pi]],
+        atol=1e-5,
+    )
+
+    angles_single_rotation = gnm_deformation_rig.twist_angles(
+        _to_backend_array(0.6 * axis_a, xnp), axes_backend
+    )
+    self.assertEqual(tuple(angles_single_rotation.shape), (3,))
+    expected_single = [
+        float(gnm_deformation_rig.twist_angles(0.6 * axis_a, axis))
+        for axis in (axis_a, axis_b, axis_c)
+    ]
+    np.testing.assert_allclose(
+        np.asarray(angles_single_rotation), expected_single, atol=1e-6
+    )
+
+    angles_empty = gnm_deformation_rig.twist_angles(
+        _to_backend_array(np.zeros((0, 3, 3), dtype=np.float32), xnp),
+        axes_backend,
+    )
+    self.assertEqual(tuple(angles_empty.shape), (0, 3))
 
 
 if __name__ == '__main__':

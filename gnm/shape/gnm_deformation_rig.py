@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Deformation rig for helper joints in GNM.
+"""Deformation rig and swing-twist helpers for GNM.
 
 A deformation rig describes the D skinning joints of a GNM body model and how
 they follow the J control joints of its kinematic skeleton. The first J rows
 correspond to the control joints in order; any remaining rows (indices J..D-1)
 are helper joints that follow one control joint and may carry a fraction of a
-control joint's twist.
+control joint's twist. Also provides gradient-safe swing-twist angle extraction.
 
 Shape dimensions are denoted:
 * J: Number of control joints.
@@ -28,11 +28,12 @@ Shape dimensions are denoted:
 
 from collections.abc import Iterable, Mapping, Sequence
 import dataclasses
-from typing import Self, cast
+from typing import Any, Self, cast
 
 from etils import enp
 from gnm.shape import gnm_common
 from gnm.shape import gnm_typing
+import jaxtyping as jt
 import numpy as np
 import numpy.typing as npt
 
@@ -55,6 +56,13 @@ _FLAT_KEYS = tuple(
     f'{KEY_PREFIX}{field_name}' for field_name in _FLAT_FIELD_NAMES
 )
 _FLAT_KEY_SET = frozenset(_FLAT_KEYS)
+
+# Threshold on the squared half-angle `0.25 * ||r||^2` below which `cos(h)`
+# and `0.5 * sin(h) / h` are evaluated with degree-2 Taylor polynomials in
+# `h^2`. At `1e-5`, truncation error is at most `1e-15 / 720` (~1.4e-18), below
+# float64 machine epsilon, while the trigonometric branch above it stays
+# well-conditioned for float32 values and reverse-mode gradients.
+_SMALL_HALF_ANGLE_SQUARED = 1e-5
 
 
 def _as_joint_names(value: object) -> tuple[str, ...]:
@@ -570,3 +578,83 @@ class DeformationRig:
             self.twist_fractions, dtype=np.float32, copy=True
         ),
     }
+
+
+# `axes` may be on the backend of `rotations` or a NumPy array. It is annotated
+# with `Any` and not as a union with `ArrayT`: with such a union in the
+# annotation, TF AutoGraph logged that it could not transform this function.
+def twist_angles[ArrayT: Any](
+    rotations: jt.Float[ArrayT, '... 3'],
+    axes: jt.Float[Any, '... 3'],
+) -> jt.Float[ArrayT, '...']:
+  """Returns the twist angles of axis-angle rotations about given unit axes.
+
+  Uses the swing-twist decomposition: each rotation is split into a twist about
+  the given axis followed by a swing about an axis orthogonal to it, and the
+  angle of the twist is returned. Representing the rotation as the unit
+  quaternion `(w, v) = (cos(h), (0.5 * sin(h) / h) * r)` on the double cover
+  without flipping `w < 0`, the twist angle is `2 * atan2(v . axis, w)`, lying
+  in `[-2 * pi, 2 * pi]`. Unwrapped axis-angle twists pass smoothly through
+  `+-pi` and wrap at `+-2 * pi`. In exact arithmetic, canonical rotations with
+  `||rotations|| <= pi` have `w >= 0` and produce angles in `[-pi, pi]`,
+  except at the pure 180-degree swing singularity (`||rotations|| == pi` and
+  `rotations . axis == 0`), where `w = v . axis = 0` and twist is
+  geometrically undefined (gradients may be large or non-finite). In
+  `float32`, `pi` rounds slightly upward so `cos(h)` can be slightly negative
+  at `||rotations|| == pi`, which can yield angles outside `[-pi, pi]` (up to
+  `+-2 * pi`) at or near a pure 180-degree swing.
+
+  With `h` the half angle of a rotation, `cos(h)` and `0.5 * sin(h) / h` are
+  evaluated with Taylor polynomials in `h^2` and a guarded square root where
+  `h^2 = 0.25 * ||rotations||^2` is at most `_SMALL_HALF_ANGLE_SQUARED`, so
+  values and gradients stay finite at the zero rotation in JAX, TensorFlow, and
+  PyTorch.
+
+  Args:
+    rotations: Axis-angle rotation vectors of shape `(..., 3)` as a NumPy array,
+      JAX array, TensorFlow tensor (including `tf.Variable`), or PyTorch tensor.
+    axes: Unit twist axes broadcastable to `rotations`, in the same frame, as an
+      array of the same backend as `rotations` or a NumPy array.
+
+  Returns:
+    Twist angles in radians in `[-2 * pi, 2 * pi]`, of shape `(...)`, on the
+    backend of `rotations` (and on the device of `rotations` on PyTorch). On
+    TensorFlow, `axes` is cast to the dtype of `rotations`; on PyTorch, NumPy
+    `axes` are converted to a tensor with the dtype and on the device of
+    `rotations` while a tensor `axes` is used as given with PyTorch's dtype
+    promotion rules; on NumPy and JAX, the backend's dtype promotion rules
+    apply.
+  """
+  xnp = enp.get_np_module(rotations)
+  if enp.lazy.is_tf_xnp(xnp):
+    tf = enp.lazy.tf
+    rotations = tf.convert_to_tensor(rotations)
+    axes = tf.cast(axes, dtype=rotations.dtype)
+  elif enp.lazy.is_torch_xnp(xnp) and enp.lazy.is_np(axes):
+    axes = gnm_common.asarray_like(axes, rotations)
+
+  half_angle_squared = 0.25 * xnp.sum(xnp.square(rotations), axis=-1)
+  is_small = half_angle_squared <= _SMALL_HALF_ANGLE_SQUARED
+  one = gnm_common.asarray_like(1.0, half_angle_squared)
+  safe_half_angle_squared = xnp.where(is_small, one, half_angle_squared)
+  half_angles = xnp.sqrt(safe_half_angle_squared)
+
+  # Unit quaternion (real, imaginary) = (cos(h), (0.5 * sin(h) / h) * r),
+  # where h = 0.5 * ||r||. Both scalar factors are smooth even functions of h,
+  # so degree-2 Taylor polynomials in h^2 avoid sqrt(0) and 0 / 0 near zero.
+  real_small = 1.0 - half_angle_squared * (0.5 - half_angle_squared / 24.0)
+  real = xnp.where(is_small, real_small, xnp.cos(half_angles))
+
+  imaginary_scale_small = 0.5 * (
+      1.0 - half_angle_squared * (1.0 / 6.0 - half_angle_squared / 120.0)
+  )
+  imaginary_scale = xnp.where(
+      is_small,
+      imaginary_scale_small,
+      0.5 * xnp.sin(half_angles) / half_angles,
+  )
+
+  along_axis = imaginary_scale * xnp.sum(rotations * axes, axis=-1)
+  # Keep the signed real part (double cover) so unwrapped twists cross +-pi
+  # smoothly and lie in [-2 * pi, 2 * pi].
+  return 2.0 * xnp.arctan2(along_axis, real)
