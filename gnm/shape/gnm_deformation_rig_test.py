@@ -2262,6 +2262,295 @@ class TwistAnglesTest(parameterized.TestCase):
     np.testing.assert_array_equal(np.asarray(rotations), rotations_original)
     np.testing.assert_array_equal(np.asarray(axes), axes_original)
 
+  @parameterized.named_parameters(
+      (
+          'tensor_axes',
+          lambda: torch.tensor(_TWIST_GRADIENT_AXES_NUMPY, dtype=torch.float32),
+      ),
+      ('numpy_axes', lambda: _TWIST_GRADIENT_AXES_NUMPY),
+  )
+  def test_pytorch_forward_matches_numpy_and_zero_gradient_equals_axis(
+      self, make_axes: Callable[[], torch.Tensor | np.ndarray]
+  ) -> None:
+    axes_input = make_axes()
+    rotations_numpy = np.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[0.7, -0.3, 0.4], [1e-4, -2e-4, 3e-4], [0.2, -0.1, 1.4 * np.pi]],
+        ],
+        dtype=np.float32,
+    )
+    rotations_torch = torch.tensor(rotations_numpy, dtype=torch.float32)
+    expected_numpy = gnm_deformation_rig.twist_angles(
+        rotations_numpy, _TWIST_GRADIENT_AXES_NUMPY
+    )
+
+    angles = gnm_deformation_rig.twist_angles(rotations_torch, axes_input)
+    self.assertIs(enp.get_np_module(angles), torch)
+    self.assertEqual(angles.dtype, torch.float32)
+    self.assertEqual(angles.device, rotations_torch.device)
+    np.testing.assert_allclose(
+        angles.detach().numpy(), expected_numpy, atol=1e-6
+    )
+
+    zero_single = torch.zeros((3,), dtype=torch.float32, requires_grad=True)
+    single_angle = gnm_deformation_rig.twist_angles(zero_single, axes_input[1])
+    single_angle.backward()
+    self.assertIsNotNone(zero_single.grad)
+    single_gradient = zero_single.grad.detach().numpy()
+    self.assertTrue(np.all(np.isfinite(single_gradient)))
+    np.testing.assert_allclose(
+        single_gradient, _TWIST_GRADIENT_DIAGONAL_AXIS, atol=1e-6
+    )
+
+    zero_batch = torch.zeros((2, 3, 3), dtype=torch.float32, requires_grad=True)
+    batch_angles = gnm_deformation_rig.twist_angles(zero_batch, axes_input)
+    batch_angles.sum().backward()
+    self.assertIsNotNone(zero_batch.grad)
+    batch_gradient = zero_batch.grad.detach().numpy()
+    self.assertTrue(np.all(np.isfinite(batch_gradient)))
+    np.testing.assert_allclose(
+        batch_gradient,
+        np.broadcast_to(_TWIST_GRADIENT_AXES_NUMPY, (2, 3, 3)),
+        atol=1e-6,
+    )
+
+  @parameterized.product(
+      rotation_numpy=(
+          np.array([1e-4, -2e-4, 3e-4], dtype=np.float32),
+          np.array([0.7, -0.3, 0.4], dtype=np.float32),
+          (np.pi * _TWIST_GRADIENT_DIAGONAL_AXIS).astype(np.float32),
+          np.array([0.2, -0.1, 1.4 * np.pi], dtype=np.float32),
+      ),
+      make_axis=(
+          lambda: torch.tensor(
+              _TWIST_GRADIENT_DIAGONAL_AXIS, dtype=torch.float32
+          ),
+          lambda: _TWIST_GRADIENT_DIAGONAL_AXIS,
+      ),
+  )
+  def test_pytorch_nonzero_rotation_gradients_match_finite_differences(
+      self,
+      rotation_numpy: np.ndarray,
+      make_axis: Callable[[], torch.Tensor | np.ndarray],
+  ) -> None:
+    rotation_tensor = torch.tensor(
+        rotation_numpy, dtype=torch.float32, requires_grad=True
+    )
+    angle = gnm_deformation_rig.twist_angles(rotation_tensor, make_axis())
+    angle.backward()
+    self.assertIsNotNone(rotation_tensor.grad)
+    gradient_numpy = rotation_tensor.grad.detach().numpy()
+    self.assertTrue(np.all(np.isfinite(gradient_numpy)))
+    expected_gradient = _central_finite_difference_twist_gradient(
+        rotation_numpy, _TWIST_GRADIENT_DIAGONAL_AXIS
+    )
+    np.testing.assert_allclose(
+        gradient_numpy, expected_gradient, rtol=1e-3, atol=1e-4
+    )
+
+  def test_pytorch_tensor_axis_preserves_autograd(self) -> None:
+    rotation_fixed = torch.tensor([0.7, -0.3, 0.4], dtype=torch.float32)
+    grad_axis = torch.tensor(
+        _TWIST_GRADIENT_DIAGONAL_AXIS, dtype=torch.float32, requires_grad=True
+    )
+    angle = gnm_deformation_rig.twist_angles(rotation_fixed, grad_axis)
+    angle.backward()
+    self.assertIsNotNone(grad_axis.grad)
+    self.assertTrue(np.all(np.isfinite(grad_axis.grad.detach().numpy())))
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='float64_rotations_float64_tensor_axes',
+          rotations_dtype=torch.float64,
+          axes_xnp=enp.lazy.torch,
+          axes_dtype=np.float64,
+          expected_dtype=torch.float64,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float64_rotations_float32_numpy_axes',
+          rotations_dtype=torch.float64,
+          axes_xnp=np,
+          axes_dtype=np.float32,
+          expected_dtype=torch.float64,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float64_rotations_float64_numpy_axes',
+          rotations_dtype=torch.float64,
+          axes_xnp=np,
+          axes_dtype=np.float64,
+          expected_dtype=torch.float64,
+          atol=1e-12,
+      ),
+      dict(
+          testcase_name='float32_rotations_float64_numpy_axes',
+          rotations_dtype=torch.float32,
+          axes_xnp=np,
+          axes_dtype=np.float64,
+          expected_dtype=torch.float32,
+          atol=1e-6,
+      ),
+      dict(
+          testcase_name='float32_rotations_float64_tensor_axes',
+          rotations_dtype=torch.float32,
+          axes_xnp=enp.lazy.torch,
+          axes_dtype=np.float64,
+          expected_dtype=torch.promote_types(torch.float32, torch.float64),
+          atol=1e-6,
+      ),
+      dict(
+          testcase_name='float64_rotations_float32_tensor_axes',
+          rotations_dtype=torch.float64,
+          axes_xnp=enp.lazy.torch,
+          axes_dtype=np.float32,
+          expected_dtype=torch.promote_types(torch.float64, torch.float32),
+          atol=1e-6,
+      ),
+  )
+  def test_pytorch_matches_expected_dtypes_for_numpy_and_tensor_axes(
+      self,
+      rotations_dtype: torch.dtype,
+      axes_xnp: enp.NpModule,
+      axes_dtype: type[np.floating],
+      expected_dtype: torch.dtype,
+      atol: float,
+  ) -> None:
+    rotations = torch.tensor(
+        [[0.0, 0.0, 1e-4], [0.0, 0.0, 0.4], [0.0, 0.0, 1.5 * np.pi]],
+        dtype=rotations_dtype,
+    )
+    axes = _to_backend_array(
+        np.array([[0.0, 0.0, 1.0]] * 3, dtype=axes_dtype), axes_xnp
+    )
+
+    angles = gnm_deformation_rig.twist_angles(rotations, axes)
+
+    self.assertEqual(angles.dtype, expected_dtype)
+    self.assertEqual(angles.device, rotations.device)
+    np.testing.assert_allclose(
+        angles.numpy(), [1e-4, 0.4, 1.5 * np.pi], atol=atol
+    )
+
+  @parameterized.named_parameters(
+      ('float32_numpy_axes', np.float32),
+      ('float64_numpy_axes', np.float64),
+  )
+  def test_pytorch_numpy_axes_unchanged_with_requires_grad(
+      self, axes_dtype: type[np.floating]
+  ) -> None:
+    rotations_original = np.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.5 * np.pi]],
+            [[0.7, -0.3, 0.4], [-0.5, 0.2, -0.8]],
+        ],
+        dtype=np.float32,
+    )
+    axes_original = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(axes_dtype)
+
+    rotations = torch.tensor(
+        rotations_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    axes_numpy = axes_original.copy()
+    angles = gnm_deformation_rig.twist_angles(rotations, axes_numpy)
+    angles.sum().backward()
+
+    self.assertIsInstance(axes_numpy, np.ndarray)
+    self.assertEqual(axes_numpy.dtype, axes_original.dtype)
+    self.assertEqual(axes_numpy.shape, axes_original.shape)
+    np.testing.assert_array_equal(axes_numpy, axes_original)
+    self.assertTrue(rotations.requires_grad)
+    self.assertEqual(rotations.dtype, torch.float32)
+    np.testing.assert_array_equal(
+        rotations.detach().numpy(), rotations_original
+    )
+
+  @parameterized.named_parameters(
+      ('float32_tensor_axes', torch.float32),
+      ('float64_tensor_axes', torch.float64),
+  )
+  def test_pytorch_tensor_axes_unchanged_with_requires_grad(
+      self, torch_dtype: torch.dtype
+  ) -> None:
+    rotations_original = np.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.5 * np.pi]],
+            [[0.7, -0.3, 0.4], [-0.5, 0.2, -0.8]],
+        ],
+        dtype=np.float32,
+    )
+    axes_original = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(enp.lazy.as_np_dtype(torch_dtype))
+
+    rotations = torch.tensor(
+        rotations_original.copy(), dtype=torch.float32, requires_grad=True
+    )
+    axes_tensor = torch.tensor(axes_original.copy(), dtype=torch_dtype)
+    angles = gnm_deformation_rig.twist_angles(rotations, axes_tensor)
+    angles.sum().backward()
+
+    self.assertEqual(axes_tensor.dtype, torch_dtype)
+    self.assertEqual(axes_tensor.device, rotations.device)
+    self.assertFalse(axes_tensor.requires_grad)
+    self.assertIsNone(axes_tensor.grad)
+    np.testing.assert_array_equal(axes_tensor.numpy(), axes_original)
+    self.assertTrue(rotations.requires_grad)
+    self.assertEqual(rotations.dtype, torch.float32)
+    np.testing.assert_array_equal(
+        rotations.detach().numpy(), rotations_original
+    )
+
+  @parameterized.named_parameters(
+      (
+          'cuda_tensor_axes',
+          lambda axes: torch.tensor(axes, dtype=torch.float32, device='cuda'),
+      ),
+      ('numpy_float32_axes', lambda axes: axes),
+      ('numpy_float64_axes', lambda axes: axes.astype(np.float64)),
+  )
+  def test_pytorch_cuda_preserves_device_and_produces_finite_gradients(
+      self, make_axes: Callable[[np.ndarray], torch.Tensor | np.ndarray]
+  ) -> None:
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    rotations_numpy = np.array(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 1.5 * np.pi]],
+            [[0.7, -0.3, 0.4], [1e-4, -2e-4, 3e-4]],
+        ],
+        dtype=np.float32,
+    )
+    axes_numpy_float32 = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(np.float32)
+    expected = gnm_deformation_rig.twist_angles(
+        rotations_numpy, axes_numpy_float32
+    )
+
+    rotations_cuda = torch.tensor(
+        rotations_numpy, dtype=torch.float32, device='cuda', requires_grad=True
+    )
+    result = gnm_deformation_rig.twist_angles(
+        rotations_cuda, make_axes(axes_numpy_float32)
+    )
+    self.assertEqual(result.device, rotations_cuda.device)
+    self.assertEqual(result.device.type, 'cuda')
+    self.assertEqual(result.dtype, torch.float32)
+    np.testing.assert_allclose(
+        result.detach().cpu().numpy(), expected, atol=1e-6
+    )
+    result.sum().backward()
+    self.assertIsNotNone(rotations_cuda.grad)
+    self.assertEqual(rotations_cuda.grad.device, rotations_cuda.device)
+    self.assertTrue(
+        np.all(np.isfinite(rotations_cuda.grad.detach().cpu().numpy()))
+    )
+
 
 # Hand-built chain of four control joints along the world x-axis:
 #   root (x=0) -> upper (x=1) -> lower (x=3) -> end (x=5)
