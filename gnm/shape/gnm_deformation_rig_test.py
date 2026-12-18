@@ -1987,6 +1987,260 @@ class TwistAnglesTest(parameterized.TestCase):
         gradient_numpy, expected_gradient, rtol=1e-3, atol=1e-4
     )
 
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_tf_function_matches_eager_and_gradients_without_warnings(
+      self, jit_compile: bool
+  ) -> None:
+    axes_tensorflow = tf.constant(_TWIST_GRADIENT_AXES_NUMPY, dtype=tf.float32)
+    rotations_zero = tf.zeros((2, 3, 3), dtype=tf.float32)
+    rotations_nonzero = tf.constant(
+        [
+            [[1e-4, -2e-4, 3e-4], [0.7, -0.3, 0.4], [0.2, -0.1, 1.4 * np.pi]],
+            [[-0.3, 0.5, -0.2], [0.0, 0.0, 0.8], [0.1, 0.2, -1.3 * np.pi]],
+        ],
+        dtype=tf.float32,
+    )
+    eager_nonzero = gnm_deformation_rig.twist_angles(
+        rotations_nonzero, axes_tensorflow
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def evaluate_and_gradient(input_rotations, input_axes):
+      with tf.GradientTape() as tape:
+        tape.watch(input_rotations)
+        angles = gnm_deformation_rig.twist_angles(input_rotations, input_axes)
+        loss = tf.reduce_sum(angles)
+      return angles, tape.gradient(loss, input_rotations)
+
+    @tf.function(jit_compile=jit_compile)
+    def evaluate_with_numpy_axes(input_rotations):
+      with tf.GradientTape() as tape:
+        tape.watch(input_rotations)
+        angles = gnm_deformation_rig.twist_angles(
+            input_rotations, _TWIST_GRADIENT_AXES_NUMPY
+        )
+        loss = tf.reduce_sum(angles)
+      return angles, tape.gradient(loss, input_rotations)
+
+    with self.assertNoLogs(level='WARNING'):
+      zero_angles, zero_gradient = evaluate_and_gradient(
+          rotations_zero, axes_tensorflow
+      )
+      zero_angles_numpy_axes, zero_gradient_numpy_axes = (
+          evaluate_with_numpy_axes(rotations_zero)
+      )
+      nonzero_angles, nonzero_gradient = evaluate_and_gradient(
+          rotations_nonzero, axes_tensorflow
+      )
+      nonzero_angles_numpy_axes, _ = evaluate_with_numpy_axes(rotations_nonzero)
+
+    self.assertIs(enp.get_np_module(zero_angles), enp.lazy.tnp)
+    self.assertEqual(zero_angles.dtype, tf.float32)
+    np.testing.assert_allclose(zero_angles.numpy(), 0.0, atol=1e-6)
+    np.testing.assert_allclose(zero_angles_numpy_axes.numpy(), 0.0, atol=1e-6)
+    self.assertIsNotNone(zero_gradient)
+    self.assertIsNotNone(zero_gradient_numpy_axes)
+    self.assertTrue(np.all(np.isfinite(zero_gradient.numpy())))
+    expected_zero_gradient = np.broadcast_to(
+        _TWIST_GRADIENT_AXES_NUMPY, (2, 3, 3)
+    )
+    np.testing.assert_allclose(
+        zero_gradient.numpy(), expected_zero_gradient, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        zero_gradient_numpy_axes.numpy(), expected_zero_gradient, atol=1e-6
+    )
+
+    np.testing.assert_allclose(
+        nonzero_angles.numpy(), eager_nonzero.numpy(), rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        nonzero_angles_numpy_axes.numpy(),
+        eager_nonzero.numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(nonzero_gradient)
+    nonzero_gradient_numpy = nonzero_gradient.numpy()
+    self.assertTrue(np.all(np.isfinite(nonzero_gradient_numpy)))
+    for batch_index in range(2):
+      for axis_index in range(3):
+        expected_gradient = _central_finite_difference_twist_gradient(
+            rotations_nonzero.numpy()[batch_index, axis_index],
+            _TWIST_GRADIENT_AXES_NUMPY[axis_index],
+        )
+        np.testing.assert_allclose(
+            nonzero_gradient_numpy[batch_index, axis_index],
+            expected_gradient,
+            rtol=1e-3,
+            atol=1e-4,
+        )
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_variables_match_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ) -> None:
+    axes_numpy = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(np.float32)
+    axes_tensorflow = tf.constant(axes_numpy, dtype=tf.float32)
+
+    zero_variable = tf.Variable(
+        np.zeros((2, 2, 3), dtype=np.float32), dtype=tf.float32
+    )
+    nonzero_values = np.array(
+        [
+            [[0.0, 0.0, 0.4], [0.7, -0.3, 0.4]],
+            [[0.0, 0.0, 1.5 * np.pi], [0.2, -0.1, 0.5]],
+        ],
+        dtype=np.float32,
+    )
+    nonzero_variable = tf.Variable(nonzero_values, dtype=tf.float32)
+
+    self.assertIs(enp.get_np_module(zero_variable), enp.lazy.tnp)
+
+    eager_zero = gnm_deformation_rig.twist_angles(zero_variable, axes_numpy)
+    self.assertIs(enp.get_np_module(eager_zero), enp.lazy.tnp)
+    self.assertEqual(eager_zero.dtype, tf.float32)
+    np.testing.assert_allclose(eager_zero.numpy(), 0.0, atol=1e-6)
+
+    eager_nonzero = gnm_deformation_rig.twist_angles(
+        nonzero_variable, axes_tensorflow
+    )
+    expected_nonzero = gnm_deformation_rig.twist_angles(
+        tf.constant(nonzero_values, dtype=tf.float32), axes_tensorflow
+    )
+    np.testing.assert_allclose(
+        eager_nonzero.numpy(), expected_nonzero.numpy(), rtol=1e-6, atol=1e-6
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def trace_variables():
+      with tf.GradientTape() as tape_zero:
+        zero_angles = gnm_deformation_rig.twist_angles(
+            zero_variable, axes_numpy
+        )
+        zero_loss = tf.reduce_sum(zero_angles)
+      gradient_zero = tape_zero.gradient(zero_loss, zero_variable)
+
+      with tf.GradientTape() as tape_nonzero:
+        nonzero_angles = gnm_deformation_rig.twist_angles(
+            nonzero_variable, axes_tensorflow
+        )
+        nonzero_loss = tf.reduce_sum(nonzero_angles)
+      gradient_nonzero = tape_nonzero.gradient(nonzero_loss, nonzero_variable)
+      return zero_angles, gradient_zero, nonzero_angles, gradient_nonzero
+
+    with self.assertNoLogs(level='WARNING'):
+      zero_angles, gradient_zero, nonzero_angles, gradient_nonzero = (
+          trace_variables()
+      )
+
+    np.testing.assert_allclose(zero_angles.numpy(), 0.0, atol=1e-6)
+    self.assertIsNotNone(gradient_zero)
+    self.assertTrue(np.all(np.isfinite(gradient_zero.numpy())))
+    np.testing.assert_allclose(
+        gradient_zero.numpy(), np.broadcast_to(axes_numpy, (2, 2, 3)), atol=1e-6
+    )
+    np.testing.assert_allclose(
+        nonzero_angles.numpy(), expected_nonzero.numpy(), rtol=1e-6, atol=1e-6
+    )
+    self.assertIsNotNone(gradient_nonzero)
+    gradient_nonzero_numpy = gradient_nonzero.numpy()
+    self.assertTrue(np.all(np.isfinite(gradient_nonzero_numpy)))
+    for batch_index in range(2):
+      for axis_index in range(2):
+        expected_gradient = _central_finite_difference_twist_gradient(
+            nonzero_values[batch_index, axis_index], axes_numpy[axis_index]
+        )
+        np.testing.assert_allclose(
+            gradient_nonzero_numpy[batch_index, axis_index],
+            expected_gradient,
+            rtol=1e-3,
+            atol=1e-4,
+        )
+    np.testing.assert_array_equal(
+        zero_variable.numpy(), np.zeros((2, 2, 3), dtype=np.float32)
+    )
+    np.testing.assert_array_equal(nonzero_variable.numpy(), nonzero_values)
+
+  @parameterized.named_parameters(('graph', False), ('xla_jit_compile', True))
+  def test_tensorflow_open_batch_dimensions_match_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ) -> None:
+    axes_numpy = np.stack(
+        [_Z_AXIS, _TWIST_GRADIENT_DIAGONAL_AXIS], axis=0
+    ).astype(np.float32)
+    axes_tensorflow = tf.constant(axes_numpy, dtype=tf.float32)
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[tf.TensorSpec([None, 2, 3], tf.float32)],
+    )
+    def twist_open_1d_batch(input_rotations):
+      with tf.GradientTape() as tape:
+        tape.watch(input_rotations)
+        angles = gnm_deformation_rig.twist_angles(input_rotations, axes_numpy)
+        loss = tf.reduce_sum(angles)
+      return angles, tape.gradient(loss, input_rotations)
+
+    @tf.function(
+        jit_compile=jit_compile,
+        input_signature=[tf.TensorSpec([None, None, 2, 3], tf.float32)],
+    )
+    def twist_open_2d_batch(input_rotations):
+      return gnm_deformation_rig.twist_angles(input_rotations, axes_tensorflow)
+
+    rotations_1d = tf.constant(
+        [
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            [[0.0, 0.0, 0.4], [0.2, 0.4, -0.4]],
+            [[0.7, -0.3, 0.0], [0.1, -0.2, 1.5 * np.pi]],
+        ],
+        dtype=tf.float32,
+    )
+    rotations_2d = tf.reshape(
+        tf.concat([rotations_1d, rotations_1d], axis=0), (2, 3, 2, 3)
+    )
+
+    with self.assertNoLogs(level='WARNING'):
+      angles_1d, gradient_1d = twist_open_1d_batch(rotations_1d)
+      angles_2d = twist_open_2d_batch(rotations_2d)
+
+    self.assertEqual(angles_1d.dtype, tf.float32)
+    self.assertEqual(tuple(angles_1d.shape), (3, 2))
+    np.testing.assert_allclose(
+        angles_1d.numpy(),
+        gnm_deformation_rig.twist_angles(rotations_1d, axes_tensorflow).numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(gradient_1d)
+    gradient_1d_numpy = gradient_1d.numpy()
+    self.assertTrue(np.all(np.isfinite(gradient_1d_numpy)))
+    np.testing.assert_allclose(gradient_1d_numpy[0], axes_numpy, atol=1e-6)
+    rotations_1d_numpy = rotations_1d.numpy()
+    for batch_index in range(1, 3):
+      for axis_index in range(2):
+        expected_gradient = _central_finite_difference_twist_gradient(
+            rotations_1d_numpy[batch_index, axis_index], axes_numpy[axis_index]
+        )
+        np.testing.assert_allclose(
+            gradient_1d_numpy[batch_index, axis_index],
+            expected_gradient,
+            rtol=1e-3,
+            atol=1e-4,
+        )
+
+    self.assertEqual(angles_2d.dtype, tf.float32)
+    self.assertEqual(tuple(angles_2d.shape), (2, 3, 2))
+    np.testing.assert_allclose(
+        angles_2d.numpy(),
+        gnm_deformation_rig.twist_angles(rotations_2d, axes_tensorflow).numpy(),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
   @parameterized.named_parameters(*_XNP_BACKENDS)
   def test_inputs_are_not_modified(self, xnp: enp.NpModule) -> None:
     rotations_original = np.array(
