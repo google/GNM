@@ -4633,5 +4633,355 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
     self.assertIs(gnm.deformation_rig, rig)
 
 
+def _make_pytorch_placeholder() -> _PlaceholderPyTorchGNM:
+  """Returns a 3-joint, 5-vertex PyTorch placeholder GNM."""
+  return cast(
+      _PlaceholderPyTorchGNM, _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+  )
+
+
+def _make_pytorch_placeholder_with_helper_rig() -> _PlaceholderPyTorchGNM:
+  """Returns a PyTorch placeholder GNM with a helper rig attached."""
+  gnm = _make_pytorch_placeholder()
+  gnm.set_deformation_rig(_make_helper_rig(gnm))
+  return gnm
+
+
+def _make_numpy_helper_rig_for_pytorch(
+    gnm: _PlaceholderPyTorchGNM,
+) -> gnm_deformation_rig.DeformationRig:
+  """Returns a helper rig carrying NumPy weights for a PyTorch model."""
+  return dataclasses.replace(
+      _make_helper_rig(gnm),
+      skinning_weights=np.array(_HELPER_WEIGHTS, dtype=np.float32),
+  )
+
+
+def _make_numpy_identity_rig_for_pytorch(
+    gnm: _PlaceholderPyTorchGNM,
+) -> gnm_deformation_rig.DeformationRig:
+  """Returns an identity rig carrying NumPy weights for a PyTorch model."""
+  return gnm_deformation_rig.DeformationRig.identity(
+      gnm.joint_names, np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32)
+  )
+
+
+def _make_pytorch_gnm_with_requires_grad_rig() -> (
+    tuple[_PlaceholderPyTorchGNM, torch.Tensor]
+):
+  """Returns a PyTorch model whose helper rig weights are a leaf tensor."""
+  gnm = _make_pytorch_placeholder()
+  rig_weights = torch.tensor(
+      _HELPER_WEIGHTS, dtype=torch.float32, requires_grad=True
+  )
+  gnm.set_deformation_rig(
+      dataclasses.replace(_make_helper_rig(gnm), skinning_weights=rig_weights)
+  )
+  return gnm, rig_weights
+
+
+class DeformationRigPyTorchTest(parameterized.TestCase):
+  """PyTorch-specific buffer and autograd tests for `deformation_rig`."""
+
+  def test_set_deformation_rig_keeps_buffer_and_stores_tensors_as_given(self):
+    gnm = _make_pytorch_placeholder()
+    self.assertIsInstance(gnm, torch.nn.Module)
+    self.assertIsInstance(gnm, gnm_pytorch.GNM)
+    self.assertIs(gnm._get_np_module(), torch)  # pylint: disable=protected-access
+    self.assertIs(gnm.get_buffer('skinning_weights'), gnm.skinning_weights)
+
+    # Helper rig with float32 tensor weights.
+    helper_weights = torch.tensor(_HELPER_WEIGHTS, dtype=torch.float32)
+    helper_rig = dataclasses.replace(
+        _make_helper_rig(gnm), skinning_weights=helper_weights
+    )
+    gnm.set_deformation_rig(helper_rig)
+    self.assertIs(gnm.deformation_rig, helper_rig)
+    self.assertIs(gnm.deformation_rig.skinning_weights, helper_weights)
+    self.assertIs(gnm.get_buffer('skinning_weights'), gnm.skinning_weights)
+    self.assertIsInstance(gnm.skinning_weights, torch.Tensor)
+    np.testing.assert_allclose(
+        gnm.skinning_weights.detach().cpu().numpy(),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+    # Helper rig with float64 tensor weights: stored as given without cast.
+    helper_weights_float64 = torch.tensor(_HELPER_WEIGHTS, dtype=torch.float64)
+    helper_rig_float64 = dataclasses.replace(
+        _make_helper_rig(gnm), skinning_weights=helper_weights_float64
+    )
+    gnm.set_deformation_rig(helper_rig_float64)
+    self.assertIs(gnm.deformation_rig, helper_rig_float64)
+    self.assertIs(gnm.deformation_rig.skinning_weights, helper_weights_float64)
+    self.assertEqual(gnm.skinning_weights.dtype, torch.float64)
+    self.assertIs(gnm.get_buffer('skinning_weights'), gnm.skinning_weights)
+
+    # Rig without helpers: clears rig and stores tensor weights as given.
+    replacement_weights = torch.tensor(
+        _REPLACEMENT_WEIGHTS, dtype=torch.float32
+    )
+    identity_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, replacement_weights
+    )
+    gnm.set_deformation_rig(identity_rig)
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertIs(gnm.skinning_weights, replacement_weights)
+    self.assertIs(gnm.get_buffer('skinning_weights'), replacement_weights)
+
+    # Clearing an attached helper rig with `None` keeps `skinning_weights` as a
+    # registered buffer holding the collapsed weights.
+    gnm.set_deformation_rig(helper_rig)
+    gnm.set_deformation_rig(None)
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertIs(gnm.get_buffer('skinning_weights'), gnm.skinning_weights)
+    np.testing.assert_allclose(
+        gnm.skinning_weights.detach().cpu().numpy(),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    self.assertIsInstance(gnm, torch.nn.Module)
+    self.assertIsInstance(gnm, gnm_pytorch.GNM)
+
+  @parameterized.named_parameters(
+      (
+          'helper_rig_from_none',
+          _make_pytorch_placeholder,
+          _make_numpy_helper_rig_for_pytorch,
+      ),
+      (
+          'helper_rig_from_existing',
+          _make_pytorch_placeholder_with_helper_rig,
+          _make_numpy_helper_rig_for_pytorch,
+      ),
+      (
+          'identity_rig_from_none',
+          _make_pytorch_placeholder,
+          _make_numpy_identity_rig_for_pytorch,
+      ),
+      (
+          'identity_rig_from_existing',
+          _make_pytorch_placeholder_with_helper_rig,
+          _make_numpy_identity_rig_for_pytorch,
+      ),
+  )
+  def test_set_deformation_rig_rejects_numpy_weights_keeps_buffer(
+      self,
+      make_gnm: Callable[[], _PlaceholderPyTorchGNM],
+      make_numpy_rig: Callable[
+          [_PlaceholderPyTorchGNM], gnm_deformation_rig.DeformationRig
+      ],
+  ):
+    gnm = make_gnm()
+    initial_rig = gnm.deformation_rig
+    initial_weights = gnm.skinning_weights
+    numpy_rig = make_numpy_rig(gnm)
+
+    with self.assertRaisesRegex(TypeError, 'same backend as the model'):
+      gnm.set_deformation_rig(numpy_rig)
+
+    self.assertIs(gnm.deformation_rig, initial_rig)
+    self.assertIs(gnm.skinning_weights, initial_weights)
+    self.assertIs(gnm.get_buffer('skinning_weights'), initial_weights)
+
+  @parameterized.named_parameters(
+      ('helper_rig', _make_numpy_helper_rig_for_pytorch),
+      ('identity_rig', _make_numpy_identity_rig_for_pytorch),
+  )
+  def test_set_none_rejects_direct_numpy_rig_keeps_buffer(
+      self,
+      make_numpy_rig: Callable[
+          [_PlaceholderPyTorchGNM], gnm_deformation_rig.DeformationRig
+      ],
+  ):
+    gnm = _make_pytorch_placeholder()
+    initial_weights = gnm.skinning_weights
+    attached_rig = make_numpy_rig(gnm)
+    gnm.deformation_rig = attached_rig
+
+    with self.assertRaisesRegex(TypeError, 'same backend as the model'):
+      gnm.set_deformation_rig(None)
+
+    self.assertIs(gnm.deformation_rig, attached_rig)
+    self.assertIs(gnm.skinning_weights, initial_weights)
+    self.assertIs(gnm.get_buffer('skinning_weights'), initial_weights)
+
+  def test_requires_grad_rig_weights_collapse_to_detached_buffer(self):
+    gnm, rig_weights = _make_pytorch_gnm_with_requires_grad_rig()
+
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertIs(gnm.deformation_rig.skinning_weights, rig_weights)
+    skinning_buffer = gnm.get_buffer('skinning_weights')
+    self.assertIs(skinning_buffer, gnm.skinning_weights)
+    self.assertFalse(skinning_buffer.requires_grad)
+    np.testing.assert_allclose(
+        skinning_buffer.numpy(), _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+
+    # Posing reads the rig's weights, so autograd still differentiates them.
+    gnm().sum().backward()
+    self.assertIsNotNone(rig_weights.grad)
+    self.assertGreater(float(rig_weights.grad.abs().sum()), 0.0)
+
+  def test_requires_grad_rig_weights_clear_to_detached_buffer(self):
+    gnm, _ = _make_pytorch_gnm_with_requires_grad_rig()
+
+    gnm.set_deformation_rig(None)
+
+    self.assertIsNone(gnm.deformation_rig)
+    skinning_buffer = gnm.get_buffer('skinning_weights')
+    self.assertIs(skinning_buffer, gnm.skinning_weights)
+    self.assertFalse(skinning_buffer.requires_grad)
+    np.testing.assert_allclose(
+        skinning_buffer.numpy(), _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+
+  def test_requires_grad_rig_weights_allow_deepcopy(self):
+    gnm, rig_weights = _make_pytorch_gnm_with_requires_grad_rig()
+
+    deep_copied = copy.deepcopy(gnm)
+
+    self.assertIsNotNone(deep_copied.deformation_rig)
+    copied_weights = deep_copied.deformation_rig.skinning_weights
+    self.assertIsNot(copied_weights, rig_weights)
+    self.assertTrue(copied_weights.requires_grad)
+    np.testing.assert_array_equal(
+        copied_weights.detach().numpy(),
+        np.array(_HELPER_WEIGHTS, dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        deep_copied.get_buffer('skinning_weights').numpy(),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  def test_to_numpy_data_dict_requires_grad_helper_rig_detaches_copy(self):
+    gnm, leaf_weights = _make_pytorch_gnm_with_requires_grad_rig()
+    self.assertTrue(leaf_weights.is_leaf)
+    rig = gnm.deformation_rig
+    self.assertIsNotNone(rig)
+    before_skinning_weights = gnm.skinning_weights
+
+    data_dict = gnm.to_numpy_data_dict()
+
+    collapsed_numpy = data_dict['skinning_weights']
+    exported_rig = data_dict['deformation_rig']
+    self.assertIsInstance(exported_rig, gnm_deformation_rig.DeformationRig)
+    rig_weights_numpy = exported_rig.skinning_weights
+    self.assertIsInstance(collapsed_numpy, np.ndarray)
+    self.assertEqual(collapsed_numpy.dtype, np.float32)
+    self.assertTrue(collapsed_numpy.flags.owndata)
+    self.assertIsNone(collapsed_numpy.base)
+    np.testing.assert_allclose(
+        collapsed_numpy, _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+    self.assertIsInstance(rig_weights_numpy, np.ndarray)
+    self.assertEqual(rig_weights_numpy.dtype, np.float32)
+    self.assertTrue(rig_weights_numpy.flags.owndata)
+    self.assertIsNone(rig_weights_numpy.base)
+    np.testing.assert_array_equal(
+        rig_weights_numpy, np.array(_HELPER_WEIGHTS, dtype=np.float32)
+    )
+
+    collapsed_numpy[...] = -99.0
+    rig_weights_numpy[...] = -88.0
+    self.assertIs(gnm.deformation_rig, rig)
+    self.assertIs(gnm.deformation_rig.skinning_weights, leaf_weights)
+    self.assertIs(gnm.skinning_weights, before_skinning_weights)
+    self.assertTrue(leaf_weights.requires_grad)
+    self.assertTrue(leaf_weights.is_leaf)
+    np.testing.assert_array_equal(
+        leaf_weights.detach().numpy(),
+        np.array(_HELPER_WEIGHTS, dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        gnm.get_buffer('skinning_weights').detach().numpy(),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  def test_to_numpy_data_dict_requires_grad_identity_rig_detaches_copy(self):
+    gnm = _make_pytorch_placeholder()
+    identity_leaf = torch.tensor(
+        _REPLACEMENT_WEIGHTS, dtype=torch.float32, requires_grad=True
+    )
+    self.assertTrue(identity_leaf.is_leaf)
+    identity_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, identity_leaf
+    )
+    gnm.deformation_rig = identity_rig
+
+    identity_data_dict = gnm.to_numpy_data_dict()
+    identity_collapsed = identity_data_dict['skinning_weights']
+    self.assertNotIn('deformation_rig', identity_data_dict)
+    self.assertIsInstance(identity_collapsed, np.ndarray)
+    self.assertEqual(identity_collapsed.dtype, np.float32)
+    self.assertTrue(identity_collapsed.flags.owndata)
+    self.assertIsNone(identity_collapsed.base)
+    np.testing.assert_array_equal(
+        identity_collapsed, np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32)
+    )
+
+    identity_collapsed[...] = -77.0
+    self.assertIs(gnm.deformation_rig, identity_rig)
+    self.assertTrue(identity_leaf.requires_grad)
+    self.assertTrue(identity_leaf.is_leaf)
+    np.testing.assert_array_equal(
+        identity_leaf.detach().numpy(),
+        np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32),
+    )
+
+  def test_requires_grad_rig_weights_allow_without_helper_joints(self):
+    gnm, rig_weights = _make_pytorch_gnm_with_requires_grad_rig()
+
+    collapsed = gnm.without_helper_joints()
+    collapsed_again = collapsed.without_helper_joints()
+
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertIs(gnm.deformation_rig.skinning_weights, rig_weights)
+
+    self.assertIsNone(collapsed.deformation_rig)
+    collapsed_buffer = collapsed.get_buffer('skinning_weights')
+    self.assertFalse(collapsed_buffer.requires_grad)
+    np.testing.assert_allclose(
+        collapsed_buffer.numpy(), _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+
+    self.assertIsNone(collapsed_again.deformation_rig)
+    collapsed_again_buffer = collapsed_again.get_buffer('skinning_weights')
+    self.assertFalse(collapsed_again_buffer.requires_grad)
+    np.testing.assert_allclose(
+        collapsed_again_buffer.numpy(), _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+
+  def test_prune_vertices_with_requires_grad_rig_slices_and_detaches(self):
+    gnm, rig_weights = _make_pytorch_gnm_with_requires_grad_rig()
+    keep_vertices = np.array([3, 1, 2, 0], dtype=np.int32)
+    gnm.prune_vertices(keep_vertices)
+
+    skinning_buffer = gnm.get_buffer('skinning_weights')
+    self.assertIs(skinning_buffer, gnm.skinning_weights)
+    self.assertEqual(tuple(skinning_buffer.shape), (3, 4))
+    self.assertFalse(skinning_buffer.requires_grad)
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertTrue(gnm.deformation_rig.skinning_weights.requires_grad)
+
+    rotations = torch.tensor(_SAMPLE_ROTATIONS, dtype=torch.float32)
+    translation = torch.tensor(_SAMPLE_TRANSLATION, dtype=torch.float32)
+    vertices = gnm(rotations=rotations, translation=translation)
+    torch.sum(vertices**2).backward()
+    self.assertIsNotNone(rig_weights.grad)
+    self.assertTrue(torch.all(torch.isfinite(rig_weights.grad)))
+    self.assertGreater(float(rig_weights.grad.abs().sum()), 0.0)
+    # Vertex 4 was pruned, so its column receives zero gradient.
+    np.testing.assert_array_equal(
+        rig_weights.grad[:, 4].numpy(), np.zeros((4,), dtype=np.float32)
+    )
+
+
 if __name__ == '__main__':
   absltest.main()
