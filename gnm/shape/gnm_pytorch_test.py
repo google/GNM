@@ -669,6 +669,295 @@ class GNMPytorchDeformationRigApplyTest(absltest.TestCase):
         atol=1e-5,
     )
 
+  def _assert_rig_metadata_equal(
+      self,
+      actual: gnm_deformation_rig.DeformationRig,
+      expected: gnm_deformation_rig.DeformationRig,
+  ) -> None:
+    self.assertEqual(actual.joint_names, expected.joint_names)
+    np.testing.assert_array_equal(
+        actual.control_joint_indices, expected.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        actual.twist_driver_indices, expected.twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        actual.twist_fractions, expected.twist_fractions
+    )
+
+  def test_to_float64_matches_double(self):
+    gnm_to = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    gnm_double = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    rig_before = gnm_to.deformation_rig
+    self.assertIsNotNone(rig_before)
+
+    identity_float32, rotations_float32, translation_float32 = (
+        _sample_pose_inputs(torch.float32)
+    )
+    vertices_float32 = gnm_to(
+        identity=identity_float32,
+        rotations=rotations_float32,
+        translation=translation_float32,
+    )
+
+    returned = gnm_to.to(torch.float64)
+    gnm_double.double()
+    self.assertIs(returned, gnm_to)
+    self.assertIsNotNone(gnm_to.deformation_rig)
+    self.assertIsNotNone(gnm_double.deformation_rig)
+    self.assertEqual(
+        gnm_to.deformation_rig.skinning_weights.dtype, torch.float64
+    )
+    self.assertEqual(gnm_to.get_buffer('skinning_weights').dtype, torch.float64)
+    self._assert_rig_metadata_equal(gnm_to.deformation_rig, rig_before)
+    np.testing.assert_array_equal(
+        gnm_to.deformation_rig.skinning_weights.detach().cpu().numpy(),
+        gnm_double.deformation_rig.skinning_weights.detach().cpu().numpy(),
+    )
+
+    identity_float64, rotations_float64, translation_float64 = (
+        _sample_pose_inputs(torch.float64)
+    )
+    vertices_to = gnm_to(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    vertices_double = gnm_double(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    self.assertEqual(vertices_to.dtype, torch.float64)
+    np.testing.assert_array_equal(
+        vertices_to.detach().cpu().numpy(),
+        vertices_double.detach().cpu().numpy(),
+    )
+    np.testing.assert_allclose(
+        vertices_to.detach().cpu().numpy(),
+        vertices_float32.detach().cpu().numpy(),
+        rtol=0.0,
+        atol=1e-5,
+    )
+
+  def test_double_converts_directly_assigned_rig_without_helpers(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=False)
+    weights_before = gnm.get_buffer('skinning_weights').clone()
+    rig_before = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, weights_before
+    )
+    self.assertFalse(rig_before.has_helper_joints)
+    gnm.deformation_rig = rig_before
+
+    identity_float32, rotations_float32, translation_float32 = (
+        _sample_pose_inputs(torch.float32)
+    )
+    vertices_float32 = gnm(
+        identity=identity_float32,
+        rotations=rotations_float32,
+        translation=translation_float32,
+    )
+
+    returned = gnm.double()
+    self.assertIs(returned, gnm)
+    rig_after = gnm.deformation_rig
+    self.assertIsNotNone(rig_after)
+    self.assertIsNot(rig_after, rig_before)
+    self.assertFalse(rig_after.has_helper_joints)
+    self.assertIsInstance(rig_after.skinning_weights, torch.Tensor)
+    self.assertEqual(rig_after.skinning_weights.dtype, torch.float64)
+    self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float64)
+    self._assert_rig_metadata_equal(rig_after, rig_before)
+    self.assertIs(rig_before.skinning_weights, weights_before)
+    self.assertEqual(rig_before.skinning_weights.dtype, torch.float32)
+
+    identity_float64, rotations_float64, translation_float64 = (
+        _sample_pose_inputs(torch.float64)
+    )
+    vertices_float64 = gnm(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    self.assertEqual(vertices_float64.dtype, torch.float64)
+    np.testing.assert_allclose(
+        vertices_float64.detach().cpu().numpy(),
+        vertices_float32.detach().cpu().numpy(),
+        rtol=0.0,
+        atol=1e-5,
+    )
+
+  def test_double_leaves_rig_with_numpy_weights_unchanged(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    self.assertIsNotNone(gnm.deformation_rig)
+    numpy_rig = gnm.deformation_rig.to_xnp(np)
+    weights_before_numpy = np.array(numpy_rig.skinning_weights, copy=True)
+    gnm.deformation_rig = numpy_rig
+
+    returned = gnm.double()
+    self.assertIs(returned, gnm)
+    self.assertIs(gnm.deformation_rig, numpy_rig)
+    self.assertIsInstance(gnm.deformation_rig.skinning_weights, np.ndarray)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, np.float32)
+    np.testing.assert_array_equal(
+        gnm.deformation_rig.skinning_weights, weights_before_numpy
+    )
+    self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float64)
+
+  def test_post_double_operations_preserve_float64(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    gnm.double()
+    self.assertIsNotNone(gnm.deformation_rig)
+
+    identity_float64, rotations_float64, translation_float64 = (
+        _sample_pose_inputs(torch.float64)
+    )
+    vertices_with_helpers = gnm(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+
+    deep_copied = copy.deepcopy(gnm)
+    self.assertIsNotNone(deep_copied.deformation_rig)
+    self.assertIsNot(deep_copied.deformation_rig, gnm.deformation_rig)
+    self.assertEqual(
+        deep_copied.deformation_rig.skinning_weights.dtype, torch.float64
+    )
+    self.assertEqual(
+        deep_copied.get_buffer('skinning_weights').dtype, torch.float64
+    )
+    vertices_deep_copied = deep_copied(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    self.assertEqual(vertices_deep_copied.dtype, torch.float64)
+    np.testing.assert_array_equal(
+        vertices_deep_copied.detach().cpu().numpy(),
+        vertices_with_helpers.detach().cpu().numpy(),
+    )
+
+    collapsed = gnm.without_helper_joints()
+    self.assertIsNone(collapsed.deformation_rig)
+    self.assertEqual(
+        collapsed.get_buffer('skinning_weights').dtype, torch.float64
+    )
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float64)
+
+    gnm.set_deformation_rig(None)
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float64)
+
+    vertices_collapsed = collapsed(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    vertices_cleared = gnm(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    self.assertEqual(vertices_collapsed.dtype, torch.float64)
+    self.assertEqual(vertices_cleared.dtype, torch.float64)
+    np.testing.assert_array_equal(
+        vertices_collapsed.detach().cpu().numpy(),
+        vertices_cleared.detach().cpu().numpy(),
+    )
+
+  def test_cuda_and_cpu_move_rig_weights(self):
+    if not torch.cuda.is_available():
+      self.skipTest('CUDA is not available.')
+
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    rig_before = gnm.deformation_rig
+    self.assertIsNotNone(rig_before)
+
+    returned_cuda = gnm.cuda()
+    self.assertIs(returned_cuda, gnm)
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.device.type, 'cuda')
+    self.assertEqual(gnm.get_buffer('skinning_weights').device.type, 'cuda')
+    self.assertEqual(
+        gnm.deformation_rig.skinning_weights.device,
+        gnm.get_buffer('skinning_weights').device,
+    )
+    self._assert_rig_metadata_equal(gnm.deformation_rig, rig_before)
+
+    returned_cpu = gnm.cpu()
+    self.assertIs(returned_cpu, gnm)
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.device.type, 'cpu')
+    self.assertEqual(gnm.get_buffer('skinning_weights').device.type, 'cpu')
+    self.assertEqual(
+        gnm.deformation_rig.skinning_weights.device,
+        gnm.get_buffer('skinning_weights').device,
+    )
+    self._assert_rig_metadata_equal(gnm.deformation_rig, rig_before)
+
+  def test_to_meta_and_to_empty_move_rig_weights(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    rig_before = gnm.deformation_rig
+    self.assertIsNotNone(rig_before)
+
+    returned_meta = gnm.to('meta')
+    self.assertIs(returned_meta, gnm)
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.device.type, 'meta')
+    self.assertEqual(gnm.get_buffer('skinning_weights').device.type, 'meta')
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float32)
+    self._assert_rig_metadata_equal(gnm.deformation_rig, rig_before)
+
+    # `to_empty` allocates uninitialized tensors, so only check metadata.
+    returned_cpu = gnm.to_empty(device='cpu')
+    self.assertIs(returned_cpu, gnm)
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.device.type, 'cpu')
+    self.assertEqual(gnm.get_buffer('skinning_weights').device.type, 'cpu')
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float32)
+    self.assertEqual(
+        gnm.deformation_rig.skinning_weights.shape,
+        rig_before.skinning_weights.shape,
+    )
+    self._assert_rig_metadata_equal(gnm.deformation_rig, rig_before)
+
+  def test_prune_vertices_preserves_float64_after_double(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=True)
+    gnm.double()
+    rig_before = gnm.deformation_rig
+    self.assertIsNotNone(rig_before)
+
+    identity, rotations, translation = _sample_pose_inputs(torch.float64)
+    full_vertices = gnm(
+        identity=identity, rotations=rotations, translation=translation
+    )
+
+    keep_vertices = np.array([4, 2, 0], dtype=np.int32)
+    gnm.prune_vertices(keep_vertices)
+
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float64)
+    self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float64)
+    self._assert_rig_metadata_equal(gnm.deformation_rig, rig_before)
+
+    pruned_vertices = gnm(
+        identity=identity, rotations=rotations, translation=translation
+    )
+    self.assertEqual(pruned_vertices.dtype, torch.float64)
+    np.testing.assert_allclose(
+        pruned_vertices.detach().cpu().numpy(),
+        full_vertices.detach().cpu().numpy()[keep_vertices],
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+    gnm.float()
+    self.assertIsNotNone(gnm.deformation_rig)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float32)
+    self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float32)
+
 
 if __name__ == '__main__':
   absltest.main(testLoader=gnm_test_utils.ModelOrderedTestLoader())
