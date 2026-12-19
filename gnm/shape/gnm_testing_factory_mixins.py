@@ -21,6 +21,7 @@ import typing
 from typing import Any, Self
 
 from gnm.shape import gnm_data_loader
+from gnm.shape import gnm_data_schema
 from gnm.shape.data.versions import gnm_specs
 import numpy as np
 
@@ -80,7 +81,7 @@ class GNMTestingFactoryMethodsMixin:
         'bone_aligned_template_joint_orientations': np.zeros(
             (1, 3, 3), dtype=np.float32
         ),
-        'rotation_frame': None,
+        'rotation_frame': gnm_data_schema.JointRotationFrame.WORLD_ALIGNED,
         'vertex_groups': np.zeros((1, 1), dtype=np.float32),
         'vertex_group_names': ['group1'],
         'deformation_rig': None,

@@ -42,20 +42,7 @@ enpt = gnm_typing.enpt
 _NONZERO_THRESHOLD = 1e-4
 _EPSILON = 1e-8
 
-# Temporary: first GNM major version whose joint rotations default to
-# bone-aligned when `rotation_frame` is omitted from model metadata.
-FIRST_BONE_ALIGNED_MAJOR_VERSION = 4
-
 JointRotationFrame = gnm_data_schema.JointRotationFrame
-
-
-def _default_rotation_frame_for_major_version(
-    major_version: gnm_specs.GNMMajorVersion,
-) -> JointRotationFrame:
-  """Returns the temporary default rotation frame for a major version."""
-  if int(major_version.value) >= FIRST_BONE_ALIGNED_MAJOR_VERSION:
-    return JointRotationFrame.BONE_ALIGNED
-  return JointRotationFrame.WORLD_ALIGNED
 
 
 def _collapsed_weights_for_model(
@@ -144,9 +131,8 @@ class GNM(gnm_base.GNMBase):
       to the identity matrix. Used to convert joint rotations when
       `rotation_frame` is `JointRotationFrame.BONE_ALIGNED`.
     rotation_frame: The `JointRotationFrame` in which posing methods interpret
-      input rotations. Stored explicitly on the model when provided in model
-      metadata; temporarily defaults to `BONE_ALIGNED` for GNM version >= v4 and
-      `WORLD_ALIGNED` otherwise when omitted.
+      input rotations. Loaded from model metadata when present, and defaults to
+      `JointRotationFrame.WORLD_ALIGNED` when omitted.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
     deformation_rig: Optional `DeformationRig` describing the D skinning joints
@@ -323,7 +309,6 @@ class GNM(gnm_base.GNMBase):
     """Creates a GNM instance from a model data dictionary."""
     if not gnm_data_schema.is_model_data_valid(model_data):
       raise ValueError('Validation failed for GNM model data.')
-    rotation_frame_omitted = model_data.get('rotation_frame') is None
     init_kwargs = cls._prepare_init_kwargs(model_data)
     rig = init_kwargs['deformation_rig']
     init_kwargs['deformation_rig'] = None
@@ -332,14 +317,6 @@ class GNM(gnm_base.GNMBase):
     # pylint: enable=no-value-for-parameter
     for k, v in init_kwargs.items():
       object.__setattr__(instance, k, v)
-    if rotation_frame_omitted:
-      # Temporary: honor `instance.major_version` (including test patches) until
-      # omitted `rotation_frame` defaults unconditionally to `WORLD_ALIGNED`.
-      object.__setattr__(
-          instance,
-          'rotation_frame',
-          _default_rotation_frame_for_major_version(instance.major_version),
-      )
     instance.__post_init__()
     if rig is not None:
       instance.set_deformation_rig(rig.to_xnp(cls._get_np_module()))
@@ -531,8 +508,10 @@ class GNM(gnm_base.GNMBase):
         will be used.
       rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
         Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise. If None, zeros will be used.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted). If None, zeros will be
+        used.
       translation: Root-joint translation, ([A1, ..., An], 3). If None, zeros
         will be used.
 
@@ -608,8 +587,10 @@ class GNM(gnm_base.GNMBase):
         will be used.
       rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
         Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise. If None, zeros will be used.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted). If None, zeros will be
+        used.
       translation: Root-joint translation, ([A1, ..., An], 3). If None, zeros
         will be used.
 
@@ -661,8 +642,9 @@ class GNM(gnm_base.GNMBase):
         3).
       rotations: Control joint rotations in axis-angle format, ([A1, ..., An],
         J, 3). Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted).
       translation: Root-joint translation, ([A1, ..., An], 3).
 
     Returns:
@@ -909,8 +891,9 @@ class GNM(gnm_base.GNMBase):
     Args:
       rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
         Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted).
 
     Returns:
       Pose correctives as vertex offsets, ([A1, ..., An], V, 3).
@@ -941,8 +924,9 @@ class GNM(gnm_base.GNMBase):
       joints: Joint locations in the bind pose, ([A1, ..., An], J, 3).
       rotations: Per-joint rotations as axis-angle, ([A1, ..., An], J, 3).
         Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted).
       translation: The translation of the root joint, ([A1, ..., An], 3).
 
     Returns:
@@ -973,14 +957,15 @@ class GNM(gnm_base.GNMBase):
       identity: Identity coefficients, ([A1, ..., An], I).
       rotations: Joint rotations in axis-angle format, ([A1, ..., An], J, 3).
         Interpreted as bone-aligned when `rotation_frame` is
-        `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
-        otherwise.
+        `JointRotationFrame.BONE_ALIGNED` and world-aligned otherwise
+        (`rotation_frame` comes from model metadata and defaults to
+        `JointRotationFrame.WORLD_ALIGNED` when omitted).
       translation: Root-joint translation, ([A1, ..., An], 3).
 
     Returns:
       Posed joint transformations, ([A1, ..., An], J, 4, 4). When
-      `rotation_frame` is `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4)
-      and `bone_aligned_template_joint_orientations` is set, the 3x3 rotation
+      `rotation_frame` is `JointRotationFrame.BONE_ALIGNED` and
+      `bone_aligned_template_joint_orientations` is set, the 3x3 rotation
       block of each joint transform is right-multiplied by its template bone
       orientation (`R_world @ B_j`); otherwise returns the world-space skinning
       transforms of `joint_transforms_world`.

@@ -805,43 +805,69 @@ def _make_bone_aligned_model(
 class BoneAlignedRotationsTest(parameterized.TestCase):
 
   @parameterized.product(version_tag=gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS)
-  def test_rotation_frame_of_maintained_versions_follows_threshold(
+  def test_rotation_frame_defaults_to_world_aligned_for_maintained_versions(
       self, version_tag: str
   ):
     major_version = gnm_specs.GNMMajorVersion(version_tag.removeprefix('v'))
-    gnm = PlaceholderGNM.from_placeholder(
-        version=gnm_data_loader.major_to_newest_full_version(major_version)
+    full_version = gnm_data_loader.major_to_newest_full_version(major_version)
+    from_default = PlaceholderGNM.from_placeholder(version=full_version)
+    from_none = PlaceholderGNM.from_placeholder(
+        version=full_version, rotation_frame=None
     )
-    expected = (
-        gnm_xnp.JointRotationFrame.BONE_ALIGNED
-        if int(major_version.value) >= gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION
-        else gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    omitted_data = from_default.to_numpy_data_dict()
+    del omitted_data['rotation_frame']
+    # pylint: disable-next=protected-access
+    from_omitted = PlaceholderGNM._from_model_data(omitted_data)
+    self.assertIs(
+        from_default.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
     )
-    self.assertIs(gnm.rotation_frame, expected)
+    self.assertIs(
+        from_none.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
+    self.assertIs(
+        from_omitted.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
 
   @parameterized.named_parameters(
-      ('below_threshold', -1, gnm_xnp.JointRotationFrame.WORLD_ALIGNED),
-      ('at_threshold', 0, gnm_xnp.JointRotationFrame.BONE_ALIGNED),
-      ('above_threshold', 1, gnm_xnp.JointRotationFrame.BONE_ALIGNED),
+      ('next_major', 1),
+      ('two_majors_ahead', 2),
   )
-  def test_rotation_frame_tracks_major_version_threshold(
-      self, offset: int, expected: gnm_xnp.JointRotationFrame
+  def test_rotation_frame_defaults_to_world_aligned_for_higher_major_versions(
+      self, offset: int
   ):
-    major_version = gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION + offset
+    major_version = str(int(_TEST_MAJOR_VERSION.value) + offset)
+    omitted_data = PlaceholderGNM.from_placeholder().to_numpy_data_dict()
+    del omitted_data['rotation_frame']
     with mock.patch.object(
         PlaceholderGNM,
         'major_version',
         new_callable=mock.PropertyMock,
-        return_value=_FakeMajorVersion(str(major_version)),
+        return_value=_FakeMajorVersion(major_version),
     ):
-      gnm = PlaceholderGNM.from_placeholder(major_version=_TEST_MAJOR_VERSION)
-      self.assertIs(gnm.rotation_frame, expected)
-    # Stored as a field at construction time rather than recomputed lazily.
-    self.assertIs(gnm.rotation_frame, expected)
+      from_default = PlaceholderGNM.from_placeholder()
+      from_none = PlaceholderGNM.from_placeholder(rotation_frame=None)
+      # pylint: disable-next=protected-access
+      from_omitted = PlaceholderGNM._from_model_data(omitted_data)
+    self.assertIs(
+        from_default.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
+    self.assertIs(
+        from_none.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
+    self.assertIs(
+        from_omitted.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
 
-  def test_first_bone_aligned_major_version_matches_documented_threshold(self):
-    # The docstrings state the threshold as `GNM version >= v4`.
-    self.assertEqual(4, gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION)
+  @parameterized.product(version_tag=gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS)
+  def test_explicit_bone_aligned_applies_for_maintained_versions(
+      self, version_tag: str
+  ):
+    major_version = gnm_specs.GNMMajorVersion(version_tag.removeprefix('v'))
+    gnm = PlaceholderGNM.from_placeholder(
+        major_version=major_version,
+        rotation_frame=gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+    )
+    self.assertIs(gnm.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED)
 
   @parameterized.named_parameters(
       ('gnm_xnp', gnm_xnp),
@@ -1691,7 +1717,7 @@ class RotationFrameFieldTest(parameterized.TestCase):
     )
     self.assertIs(init_kwargs['rotation_frame'], rotation_frame)
 
-  def test_from_model_data_omitted_key_matches_none_fallback(self):
+  def test_from_model_data_omitted_key_matches_none_default(self):
     model_data = PlaceholderGNM.from_placeholder(
         major_version=_TEST_MAJOR_VERSION
     ).to_numpy_data_dict()
@@ -1700,26 +1726,25 @@ class RotationFrameFieldTest(parameterized.TestCase):
         PlaceholderGNM,
         'major_version',
         new_callable=mock.PropertyMock,
-        return_value=_FakeMajorVersion(
-            str(gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION)
-        ),
+        return_value=_FakeMajorVersion(str(int(_TEST_MAJOR_VERSION.value) + 1)),
     ):
-      from_omitted = PlaceholderGNM._from_model_data(model_data)  # pylint: disable=protected-access
+      # pylint: disable-next=protected-access
+      from_omitted = PlaceholderGNM._from_model_data(model_data)
       from_none = PlaceholderGNM.from_placeholder(
           major_version=_TEST_MAJOR_VERSION, rotation_frame=None
       )
-      explicit_world = PlaceholderGNM.from_placeholder(
+      explicit_bone = PlaceholderGNM.from_placeholder(
           major_version=_TEST_MAJOR_VERSION,
-          rotation_frame=gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          rotation_frame=gnm_xnp.JointRotationFrame.BONE_ALIGNED,
       )
     self.assertIs(
-        from_omitted.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
+        from_omitted.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
     )
     self.assertIs(
-        from_none.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
+        from_none.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
     )
     self.assertIs(
-        explicit_world.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+        explicit_bone.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
     )
 
   @parameterized.named_parameters(

@@ -118,9 +118,8 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
       to the identity matrix. Used to convert joint rotations when
       `rotation_frame` is `JointRotationFrame.BONE_ALIGNED`.
     rotation_frame: The `JointRotationFrame` in which posing methods interpret
-      input rotations. Stored explicitly on the model when provided in model
-      metadata; temporarily defaults to `BONE_ALIGNED` for GNM version >= v4 and
-      `WORLD_ALIGNED` otherwise when omitted.
+      input rotations. Loaded from model metadata when present, and defaults to
+      `JointRotationFrame.WORLD_ALIGNED` when omitted.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
     joint_connections: The joint connections of the GNM rig.

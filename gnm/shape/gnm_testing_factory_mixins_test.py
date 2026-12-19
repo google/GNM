@@ -56,7 +56,10 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
     )
     self.assertEqual(gnm.model_data['version'], expected_version)
     self.assertEqual(gnm.model_data['variant'], gnm_specs.GNMVariant.HEAD)
-    self.assertIsNone(gnm.model_data['rotation_frame'])
+    self.assertIs(
+        gnm.model_data['rotation_frame'],
+        gnm_data_schema.JointRotationFrame.WORLD_ALIGNED,
+    )
 
   def test_from_placeholder_uses_explicit_major_version(self):
     for major_version_str in gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS:
