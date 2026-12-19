@@ -3263,6 +3263,126 @@ class DeformationRigTracingAndPosingTest(parameterized.TestCase):
         np.asarray(actual), expected, rtol=0.0, atol=1e-6
     )
 
+  def test_jax_jit_set_deformation_rig_matches_expected_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderJaxGNM)
+    static_rig = _make_helper_rig(gnm)
+
+    def loss(weights):
+      local_gnm = copy.copy(gnm)
+      local_gnm.set_deformation_rig(
+          dataclasses.replace(static_rig, skinning_weights=weights)
+      )
+      return jnp.sum(local_gnm.skinning_weights**2)
+
+    helper_weights = jnp.asarray(_HELPER_WEIGHTS, dtype=jnp.float32)
+    value, gradient = jax.jit(jax.value_and_grad(loss))(helper_weights)
+
+    np.testing.assert_allclose(
+        float(value),
+        float(np.sum(np.array(_CONTROL_WEIGHTS, dtype=np.float32) ** 2)),
+        atol=1e-6,
+    )
+    self.assertEqual(gradient.shape, (4, 5))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient))))
+    expected_gradient = (
+        2.0
+        * np.asarray(_CONTROL_WEIGHTS, dtype=np.float32)[
+            static_rig.control_joint_indices
+        ]
+    )
+    np.testing.assert_allclose(
+        np.asarray(gradient), expected_gradient, rtol=0.0, atol=1e-6
+    )
+
+  def test_jax_jit_with_helpers_matches_eager_and_has_finite_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderJaxGNM)
+    static_rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(static_rig)
+    rotations = jnp.asarray(_SAMPLE_ROTATIONS, dtype=jnp.float32)
+    translation = jnp.asarray(_SAMPLE_TRANSLATION, dtype=jnp.float32)
+    helper_weights = jnp.asarray(_HELPER_WEIGHTS, dtype=jnp.float32)
+    eager_vertices = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+
+    def pose(rotations_input, translation_input, weights_input):
+      local_gnm = copy.copy(gnm)
+      local_gnm.set_deformation_rig(
+          dataclasses.replace(static_rig, skinning_weights=weights_input)
+      )
+      return local_gnm.vertex_positions_world(
+          local_gnm.template_vertex_positions,
+          local_gnm.template_joint_positions,
+          rotations_input,
+          translation_input,
+      )
+
+    jitted_vertices = jax.jit(pose)(rotations, translation, helper_weights)
+    np.testing.assert_allclose(
+        np.asarray(jitted_vertices),
+        np.asarray(eager_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+    def loss(rotations_input, translation_input, weights_input):
+      return jnp.sum(
+          pose(rotations_input, translation_input, weights_input) ** 2
+      )
+
+    value, (rotations_gradient, translation_gradient, weights_gradient) = (
+        jax.jit(jax.value_and_grad(loss, argnums=(0, 1, 2)))(
+            rotations, translation, helper_weights
+        )
+    )
+    self.assertTrue(np.isfinite(float(value)))
+    self.assertEqual(rotations_gradient.shape, (3, 3))
+    self.assertEqual(translation_gradient.shape, (3,))
+    self.assertEqual(weights_gradient.shape, (4, 5))
+    self.assertTrue(np.all(np.isfinite(np.asarray(rotations_gradient))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(translation_gradient))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(weights_gradient))))
+    self.assertGreater(float(jnp.abs(rotations_gradient).sum()), 0.0)
+    self.assertGreater(float(jnp.abs(translation_gradient).sum()), 0.0)
+    self.assertGreater(float(jnp.abs(weights_gradient).sum()), 0.0)
+    self.assertGreater(float(jnp.abs(weights_gradient[3]).sum()), 0.0)
+
+  def test_jax_grad_with_helpers_finite_at_zero_rotations(self):
+    gnm = _make_bone_aligned_model(_PlaceholderJaxGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    translation = jnp.asarray(_SAMPLE_TRANSLATION, dtype=jnp.float32)
+
+    def loss(rotations_input):
+      vertices = gnm.vertex_positions_world(
+          gnm.template_vertex_positions,
+          gnm.template_joint_positions,
+          rotations_input,
+          translation,
+      )
+      return jnp.sum(vertices**2)
+
+    zero_rotations = jnp.zeros((3, 3), dtype=jnp.float32)
+    gradient = jax.jit(jax.grad(loss))(zero_rotations)
+    self.assertEqual(gradient.shape, (3, 3))
+    self.assertTrue(np.all(np.isfinite(np.asarray(gradient))))
+    self.assertGreater(float(jnp.abs(gradient[2]).sum()), 0.0)
+    step = 1e-2
+    jitted_loss = jax.jit(loss)
+    finite_difference = np.array([
+        (
+            float(jitted_loss(zero_rotations.at[2, axis].set(step)))
+            - float(jitted_loss(zero_rotations.at[2, axis].set(-step)))
+        )
+        / (2.0 * step)
+        for axis in range(3)
+    ])
+    np.testing.assert_allclose(
+        np.asarray(gradient[2]), finite_difference, rtol=0.0, atol=1e-3
+    )
+
 
 if __name__ == '__main__':
   absltest.main()
