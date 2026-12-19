@@ -410,8 +410,8 @@ class GNMJaxTest(parameterized.TestCase):
 
     data_dict = gnm.to_numpy_data_dict()
 
-    for attr in gnm_data_schema.GNM_DATA_ATTRIBUTES:
-      self.assertIn(attr, data_dict)
+    self.assertEmpty(gnm_data_schema.get_missing_fields(data_dict))
+    self.assertEmpty(gnm_data_schema.get_extra_fields(data_dict))
 
     for key, val in data_dict.items():
       if isinstance(val, np.ndarray):
