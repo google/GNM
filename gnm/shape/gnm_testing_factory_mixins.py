@@ -82,6 +82,7 @@ class GNMTestingFactoryMethodsMixin:
         ),
         'vertex_groups': np.zeros((1, 1), dtype=np.float32),
         'vertex_group_names': ['group1'],
+        'deformation_rig': None,
     }
     model_data.update(kwargs)
     return cls._from_model_data(model_data)

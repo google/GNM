@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import types
 import typing
@@ -23,9 +24,11 @@ from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
+from etils import enp
 from gnm import gnm_specs
 from gnm.shape import gnm_data_loader
 from gnm.shape import gnm_data_schema
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_jax
 from gnm.shape import gnm_landmarks
 from gnm.shape import gnm_numpy
@@ -1552,6 +1555,280 @@ class BoneAlignedRotationsTest(parameterized.TestCase):
     np.testing.assert_allclose(
         bone_transforms.numpy()[..., :3, :3], expected_rotations, atol=1e-5
     )
+
+
+_CONTROL_WEIGHTS = (
+    (1.0, 0.5, 0.2, 0.8, 0.1),
+    (0.0, 0.5, 0.3, 0.2, 0.2),
+    (0.0, 0.0, 0.5, 0.0, 0.7),
+)
+_HELPER_WEIGHTS = (
+    (1.0, 0.5, 0.2, 0.8, 0.1),
+    (0.0, 0.5, 0.3, 0.2, 0.2),
+    (0.0, 0.0, 0.2, 0.0, 0.3),
+    (0.0, 0.0, 0.3, 0.0, 0.4),
+)
+_REPLACEMENT_WEIGHTS = (
+    (0.2, 0.1, 0.6, 0.3, 0.5),
+    (0.3, 0.6, 0.2, 0.5, 0.2),
+    (0.5, 0.3, 0.2, 0.2, 0.3),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ShapedWeightsStub:
+  """Minimal non-array stand-in carrying only a `shape` attribute."""
+
+  shape: object
+
+
+def _make_helper_rig(
+    gnm: gnm_xnp.GNM,
+) -> gnm_deformation_rig.DeformationRig:
+  """Builds a one-helper rig on `gnm`'s backend for the 3-joint test model."""
+  return gnm_deformation_rig.DeformationRig(
+      joint_names=('root', 'spine', 'arm', 'arm_twist'),
+      skinning_weights=gnm.xnp.asarray(_HELPER_WEIGHTS, dtype=gnm.xnp.float32),
+      control_joint_indices=[0, 1, 2, 2],
+      twist_driver_indices=[
+          gnm_deformation_rig.NO_TWIST_DRIVER,
+          gnm_deformation_rig.NO_TWIST_DRIVER,
+          gnm_deformation_rig.NO_TWIST_DRIVER,
+          2,
+      ],
+      twist_fractions=[0.0, 0.0, 0.0, 0.5],
+  )
+
+
+class DeformationRigFieldTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_default_rig_is_none_and_data_dict_omits_only_none_rig(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(
+        placeholder_class, orientations=None, with_orientations=False
+    )
+    data_dict = gnm.to_numpy_data_dict()
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertNotIn('deformation_rig', data_dict)
+    self.assertIn('bone_aligned_template_joint_orientations', data_dict)
+    self.assertIsNone(data_dict['bone_aligned_template_joint_orientations'])
+    self.assertIsNone(placeholder_class.from_gnm(gnm).deformation_rig)
+
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    with_rig_dict = gnm.to_numpy_data_dict()
+    self.assertIn('deformation_rig', with_rig_dict)
+    self.assertIsNot(with_rig_dict['deformation_rig'], rig)
+
+  @parameterized.named_parameters(
+      ('ndarray', np.zeros((1,), dtype=np.float32)),
+      ('dict', {'joint_names': ('root',)}),
+      ('string', 'not_a_rig'),
+  )
+  def test_from_model_data_rejects_non_deformation_rig(
+      self, bad_rig: object
+  ):
+    with self.assertRaisesRegex(
+        TypeError, 'deformation_rig must be a DeformationRig or None'
+    ):
+      PlaceholderGNM.from_placeholder(deformation_rig=bad_rig)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_set_replace_and_clear_rig_updates_collapsed_weights(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    rig = _make_helper_rig(gnm)
+
+    # Set helper rig.
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+    gnm.set_deformation_rig(rig)
+    self.assertIs(gnm.deformation_rig, rig)
+    self.assertIs(enp.get_np_module(gnm.skinning_weights), gnm.xnp)
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights), _CONTROL_WEIGHTS, atol=1e-6
+    )
+
+    # Replace with a rig without helpers: clears rig and stores new weights.
+    replacement_weights = gnm.xnp.asarray(
+        _REPLACEMENT_WEIGHTS, dtype=gnm.xnp.float32
+    )
+    identity_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, replacement_weights
+    )
+    gnm.set_deformation_rig(identity_rig)
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertIs(gnm.skinning_weights, replacement_weights)
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights), _REPLACEMENT_WEIGHTS, atol=1e-6
+    )
+
+    # Clearing when already None keeps existing weights untouched.
+    gnm.set_deformation_rig(None)
+    self.assertIs(gnm.skinning_weights, replacement_weights)
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights), _REPLACEMENT_WEIGHTS, atol=1e-6
+    )
+
+    # Re-attach helper rig with stale skinning_weights, then clear with None.
+    gnm.set_deformation_rig(rig)
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+    gnm.set_deformation_rig(None)
+    self.assertIsNone(gnm.deformation_rig)
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights), _CONTROL_WEIGHTS, atol=1e-6
+    )
+
+  def test_pytorch_requires_grad_detaches_only_when_collapsing_helpers(self):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    helper_weights = gnm.xnp.tensor(
+        _HELPER_WEIGHTS, dtype=gnm.xnp.float32, requires_grad=True
+    )
+    helper_rig = dataclasses.replace(
+        _make_helper_rig(gnm), skinning_weights=helper_weights
+    )
+    gnm.set_deformation_rig(helper_rig)
+    self.assertIs(gnm.deformation_rig, helper_rig)
+    self.assertFalse(gnm.skinning_weights.requires_grad)
+    self.assertTrue(helper_weights.requires_grad)
+
+    copied = copy.deepcopy(gnm)
+    self.assertIsNotNone(copied.deformation_rig)
+
+    leaf_weights = gnm.xnp.tensor(
+        _REPLACEMENT_WEIGHTS, dtype=gnm.xnp.float32, requires_grad=True
+    )
+    gnm.deformation_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, leaf_weights
+    )
+    gnm.set_deformation_rig(None)
+    self.assertIsNone(gnm.deformation_rig)
+    self.assertIs(gnm.skinning_weights, leaf_weights)
+    self.assertTrue(gnm.skinning_weights.requires_grad)
+
+  @parameterized.named_parameters(
+      (
+          'mismatched_control_joints',
+          ('root', 'wrong', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (-1, -1, -1, 2),
+          (0.0, 0.0, 0.0, 0.5),
+          np.zeros((4, 5), dtype=np.float32),
+          'control joints of deformation_rig must match',
+      ),
+      (
+          'wrong_weights_shape',
+          ('root', 'spine', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (-1, -1, -1, 2),
+          (0.0, 0.0, 0.0, 0.5),
+          np.zeros((4, 4), dtype=np.float32),
+          'must have shape',
+      ),
+      (
+          'twist_driver_without_helpers',
+          ('root', 'spine', 'arm'),
+          (0, 1, 2),
+          (-1, -1, 2),
+          (0.0, 0.0, 0.5),
+          np.zeros((3, 5), dtype=np.float32),
+          'without helper joints must not have twist drivers',
+      ),
+  )
+  def test_set_deformation_rig_rejects_invalid_value_leaving_model_unchanged(
+      self,
+      joint_names: tuple[str, ...],
+      control_joint_indices: tuple[int, ...],
+      twist_driver_indices: tuple[int, ...],
+      twist_fractions: tuple[float, ...],
+      skinning_weights: npt.NDArray[np.float32],
+      error_regex: str,
+  ):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    original_rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(original_rig)
+    original_weights = gnm.skinning_weights
+    bad_rig = gnm_deformation_rig.DeformationRig(
+        joint_names=joint_names,
+        skinning_weights=skinning_weights,
+        control_joint_indices=control_joint_indices,
+        twist_driver_indices=twist_driver_indices,
+        twist_fractions=twist_fractions,
+    )
+
+    with self.assertRaisesRegex(ValueError, error_regex):
+      gnm.set_deformation_rig(bad_rig)
+    self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(
+      ('numpy_model_jax_weights', PlaceholderGNM, _PlaceholderJaxGNM),
+      ('jax_model_tf_weights', _PlaceholderJaxGNM, _PlaceholderTensorFlowGNM),
+      (
+          'tf_model_pytorch_weights',
+          _PlaceholderTensorFlowGNM,
+          _PlaceholderPyTorchGNM,
+      ),
+      ('pytorch_model_numpy_weights', _PlaceholderPyTorchGNM, PlaceholderGNM),
+  )
+  def test_set_deformation_rig_rejects_mismatched_backend_unchanged(
+      self,
+      model_class: _PlaceholderGNMClass,
+      weights_class: _PlaceholderGNMClass,
+  ):
+    gnm = _make_bone_aligned_model(model_class)
+    original_rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(original_rig)
+    original_weights = gnm.skinning_weights
+    other_xnp = weights_class._get_np_module()  # pylint: disable=protected-access
+    bad_rig = dataclasses.replace(
+        original_rig,
+        skinning_weights=other_xnp.asarray(
+            _HELPER_WEIGHTS, dtype=other_xnp.float32
+        ),
+    )
+
+    with self.assertRaisesRegex(TypeError, 'same backend as the model'):
+      gnm.set_deformation_rig(bad_rig)
+    self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  def test_set_deformation_rig_rejects_unsupported_weights_and_invalid_clear(
+      self,
+  ):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    original_rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(original_rig)
+    original_weights = gnm.skinning_weights
+
+    # Deliberately unsupported objects to exercise the backend check.
+    bad_backend_rig = dataclasses.replace(
+        original_rig, skinning_weights=_ShapedWeightsStub((4, 5))
+    )
+    with self.assertRaises(TypeError):
+      gnm.set_deformation_rig(bad_backend_rig)
+    self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+    unshaped_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, object()
+    )
+    with self.assertRaises(TypeError):
+      gnm.set_deformation_rig(unshaped_rig)
+    self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+    # Clearing validates a directly-assigned invalid rig before mutating.
+    bad_shape_rig = dataclasses.replace(
+        original_rig, skinning_weights=np.zeros((4, 4), dtype=np.float32)
+    )
+    gnm.deformation_rig = bad_shape_rig
+    with self.assertRaisesRegex(ValueError, 'must have shape'):
+      gnm.set_deformation_rig(None)
+    self.assertIs(gnm.deformation_rig, bad_shape_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
 
 
 if __name__ == '__main__':

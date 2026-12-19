@@ -41,6 +41,7 @@ GNM_DATA_ATTRIBUTES = [
     'bone_aligned_template_joint_orientations',
     'vertex_groups',
     'vertex_group_names',
+    'deformation_rig',
 ]
 
 
@@ -70,6 +71,7 @@ def strip_extra_fields(model_data: MutableMapping[str, Any]) -> None:
 def get_missing_fields(model_data: Mapping[str, Any]) -> list[str]:
   """Returns a list of required fields missing from the GNM model data."""
   expected_fields = set(GNM_DATA_ATTRIBUTES)
+  expected_fields.discard('deformation_rig')
   return [f for f in expected_fields if f not in model_data]
 
 

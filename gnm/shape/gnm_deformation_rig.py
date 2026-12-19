@@ -460,6 +460,51 @@ class DeformationRig:
     """Whether the rig contains any helper joints (D > J)."""
     return self.num_deformation_joints > self.num_control_joints
 
+  def validate_for_model(
+      self,
+      *,
+      joint_names: Sequence[str],
+      num_vertices: int,
+      xnp: enp.NpModule,
+  ) -> None:
+    """Checks that this rig matches a model's joints, backend, and vertices.
+
+    Args:
+      joint_names: Control joint names of the model, length J.
+      num_vertices: Number of vertices in the model mesh, V.
+      xnp: Array module expected for `skinning_weights` (for example `numpy`,
+        `jax.numpy`, `enp.lazy.tnp`, or `torch`).
+
+    Raises:
+      ValueError: If the control joint names of this rig differ from
+        `joint_names`, or `skinning_weights` does not have shape
+        `(num_deformation_joints, num_vertices)`.
+      TypeError: If `skinning_weights` is not an array on backend `xnp`.
+    """
+    control_joint_names = self.joint_names[: self.num_control_joints]
+    model_joint_names = tuple(joint_names)
+    if control_joint_names != model_joint_names:
+      raise ValueError(
+          'The control joints of deformation_rig must match the model'
+          f' joint_names: deformation_rig has {control_joint_names}, the'
+          f' model has {model_joint_names}.'
+      )
+    weights = self.skinning_weights
+    # `enp.get_np_module` raises `TypeError` for non-arrays, so `weights.shape`
+    # is guaranteed to exist below.
+    weights_xnp = enp.get_np_module(weights)
+    if weights_xnp is not xnp:
+      raise TypeError(
+          'deformation_rig.skinning_weights must use the same backend as'
+          f' the model ({xnp.__name__}), got {weights_xnp.__name__}.'
+      )
+    expected_shape = (self.num_deformation_joints, num_vertices)
+    if weights.shape != expected_shape:
+      raise ValueError(
+          'deformation_rig.skinning_weights must have shape'
+          f' {expected_shape}, got {weights.shape}.'
+      )
+
   def collapsed_skinning_weights(self) -> enpt.FloatArray['J V']:
     """Computes the (J, V) skinning weights collapsed onto control joints.
 

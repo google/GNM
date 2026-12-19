@@ -66,6 +66,15 @@ class GNMDataSchemaTest(absltest.TestCase):
 
     self.assertCountEqual(missing, ['version', 'variant'])
 
+  def test_get_missing_fields_ignores_missing_deformation_rig(self):
+    model_data = _create_sample_model_data()
+    del model_data['deformation_rig']
+
+    missing = gnm_data_schema.get_missing_fields(model_data)
+
+    self.assertEmpty(missing)
+    self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
+
   def test_is_model_data_valid_returns_true_for_valid_data(self):
     model_data = _create_sample_model_data()
 

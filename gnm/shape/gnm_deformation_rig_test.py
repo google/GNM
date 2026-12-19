@@ -532,6 +532,107 @@ class DeformationRigTest(parameterized.TestCase):
     self.assertTrue(helper.has_helper_joints)
 
   @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_validate_for_model_accepts_matching_rig_across_backends(
+      self, xnp: enp.NpModule
+  ) -> None:
+    helper_rig = _make_helper_rig(
+        _to_backend_array(_HELPER_WEIGHTS_NUMPY, xnp)
+    )
+    identity_rig = _make_identity_rig(
+        _to_backend_array(_EXPECTED_COLLAPSED_NUMPY, xnp)
+    )
+    helper_rig.validate_for_model(
+        joint_names=('root', 'spine', 'arm'), num_vertices=4, xnp=xnp
+    )
+    identity_rig.validate_for_model(
+        joint_names=['root', 'spine', 'arm'], num_vertices=4, xnp=xnp
+    )
+
+  @parameterized.named_parameters(
+      ('renamed_joint', ('root', 'wrong', 'arm')),
+      ('reordered_joints', ('spine', 'root', 'arm')),
+      ('fewer_joints', ('root', 'spine')),
+      ('extra_joint', ('root', 'spine', 'arm', 'extra')),
+  )
+  def test_validate_for_model_rejects_mismatched_control_joints(
+      self, joint_names: tuple[str, ...]
+  ) -> None:
+    rig = _make_helper_rig(_HELPER_WEIGHTS_NUMPY)
+    with self.assertRaisesRegex(
+        ValueError, 'control joints of deformation_rig must match'
+    ):
+      rig.validate_for_model(joint_names=joint_names, num_vertices=4, xnp=np)
+
+  @parameterized.named_parameters(
+      ('jax_for_numpy', enp.lazy.jnp, np),
+      ('tf_for_jax', enp.lazy.tnp, enp.lazy.jnp),
+      ('torch_for_tf', enp.lazy.torch, enp.lazy.tnp),
+      ('numpy_for_torch', np, enp.lazy.torch),
+  )
+  def test_validate_for_model_rejects_wrong_backend(
+      self, weights_xnp: enp.NpModule, expected_xnp: enp.NpModule
+  ) -> None:
+    rig = _make_helper_rig(
+        _to_backend_array(_HELPER_WEIGHTS_NUMPY, weights_xnp)
+    )
+    with self.assertRaisesRegex(TypeError, 'same backend as the model'):
+      rig.validate_for_model(
+          joint_names=('root', 'spine', 'arm'),
+          num_vertices=4,
+          xnp=expected_xnp,
+      )
+
+  @parameterized.named_parameters(
+      ('identity_plain_object', _make_identity_rig(object())),
+      ('helper_shaped_stub', _make_helper_rig(_ObjectWithShape((6, 4)))),
+      ('helper_wrong_shape_stub', _make_helper_rig(_ObjectWithShape((6, 9)))),
+  )
+  def test_validate_for_model_rejects_non_array_weights(
+      self, rig: gnm_deformation_rig.DeformationRig
+  ) -> None:
+    with self.assertRaises(TypeError):
+      rig.validate_for_model(
+          joint_names=('root', 'spine', 'arm'), num_vertices=4, xnp=np
+      )
+
+  @parameterized.named_parameters(
+      (
+          'helper_wrong_vertices',
+          _make_helper_rig(np.zeros((6, 3), dtype=np.float32)),
+      ),
+      (
+          'identity_wrong_rows',
+          _make_identity_rig(np.zeros((2, 4), dtype=np.float32)),
+      ),
+      (
+          'identity_1d_weights',
+          _make_identity_rig(np.zeros((3,), dtype=np.float32)),
+      ),
+  )
+  def test_validate_for_model_rejects_wrong_shape(
+      self, rig: gnm_deformation_rig.DeformationRig
+  ) -> None:
+    with self.assertRaisesRegex(ValueError, 'must have shape'):
+      rig.validate_for_model(
+          joint_names=('root', 'spine', 'arm'), num_vertices=4, xnp=np
+      )
+
+  @parameterized.named_parameters(
+      ('unknown_rank', None),
+      ('unknown_vertices', (3, None)),
+  )
+  def test_validate_for_model_rejects_unknown_tensorflow_shape(
+      self, shape: tuple[int | None, ...] | None
+  ) -> None:
+    rig = _make_identity_rig(tf.TensorSpec(shape=shape, dtype=tf.float32))
+    with self.assertRaisesRegex(ValueError, 'must have shape'):
+      rig.validate_for_model(
+          joint_names=('root', 'spine', 'arm'),
+          num_vertices=4,
+          xnp=enp.lazy.tnp,
+      )
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
   def test_collapsed_skinning_weights_with_helpers_sums_onto_control_joints(
       self, xnp: enp.NpModule
   ) -> None:

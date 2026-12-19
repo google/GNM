@@ -30,6 +30,7 @@ from etils import enp
 from gnm.shape import gnm_base
 from gnm.shape import gnm_common
 from gnm.shape import gnm_data_schema
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_landmarks
 from gnm.shape import gnm_typing
 from gnm.shape import gnm_udim
@@ -54,6 +55,26 @@ class JointRotationFrame(enum.StrEnum):
   BONE_ALIGNED = 'bone_aligned'
 
 
+def _collapsed_weights_for_model(
+    rig: gnm_deformation_rig.DeformationRig,
+) -> enpt.FloatArray['J V']:
+  """Returns the collapsed (J, V) weights of `rig` to store on a model.
+
+  The weights of a rig without helper joints are returned as stored. Weights
+  summed over helper rows are a new array, which on PyTorch is detached from
+  the autograd graph: `copy.deepcopy` accepts only tensors that are graph
+  leaves, so a model holding the summed weights of a rig whose weights require
+  grad could not be deep-copied.
+
+  Args:
+    rig: Deformation rig whose weights are collapsed.
+  """
+  collapsed = rig.collapsed_skinning_weights()
+  if rig.has_helper_joints and enp.lazy.is_torch(collapsed):
+    return collapsed.detach()
+  return collapsed
+
+
 @dataclasses.dataclass(frozen=False, kw_only=True, init=False)
 class GNM(gnm_base.GNMBase):
   """Backend-agnostic implementation of the GNM parametric model.
@@ -70,6 +91,7 @@ class GNM(gnm_base.GNMBase):
   Shape dimensions are denoted:
   * V: Number of vertices.
   * J: Number of joints.
+  * D: Number of deformation joints (J control joints plus any helper joints).
   * I: Identity basis dimensionality.
   * E: Expression basis dimensionality.
   * Q: The number of quads in the mesh topology.
@@ -110,6 +132,9 @@ class GNM(gnm_base.GNMBase):
       otherwise.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
+    deformation_rig: Optional `DeformationRig` describing the D skinning joints
+      of the model when helper joints are present. When `None`, the model skins
+      directly with `skinning_weights` over the J control joints.
     joint_connections: The joint connections of the GNM rig.
     joint_children_indices: A dictionary that contains the joint indices of the
       children of each joint.
@@ -152,6 +177,7 @@ class GNM(gnm_base.GNMBase):
   bone_aligned_template_joint_orientations: enpt.FloatArray
   vertex_groups: enpt.FloatArray
   vertex_group_names: Sequence[str]
+  deformation_rig: gnm_deformation_rig.DeformationRig | None
 
   def __init__(self, *args: Any, **kwargs: Any) -> None:
     del args, kwargs
@@ -217,6 +243,16 @@ class GNM(gnm_base.GNMBase):
     def as_original(val):
       return val
 
+    def as_deformation_rig(value):
+      if value is not None and not isinstance(
+          value, gnm_deformation_rig.DeformationRig
+      ):
+        raise TypeError(
+            'deformation_rig must be a DeformationRig or None, got'
+            f' {type(value).__name__}.'
+        )
+      return value
+
     field_converters = {
         'version': as_original,
         'variant': as_original,
@@ -241,6 +277,7 @@ class GNM(gnm_base.GNMBase):
         'bone_aligned_template_joint_orientations': as_float_array,
         'vertex_groups': as_float_array,
         'vertex_group_names': as_original,
+        'deformation_rig': as_deformation_rig,
     }
 
     for field_name, converter in field_converters.items():
@@ -266,15 +303,89 @@ class GNM(gnm_base.GNMBase):
     instance.__post_init__()
     return instance
 
+  def _validate_deformation_rig(
+      self, rig: gnm_deformation_rig.DeformationRig
+  ) -> None:
+    """Checks that `rig` matches the model's joints, backend, and vertices."""
+    rig.validate_for_model(
+        joint_names=self.joint_names,
+        num_vertices=self.num_vertices,
+        xnp=self._get_np_module(),
+    )
+
+  def set_deformation_rig(
+      self, rig: gnm_deformation_rig.DeformationRig | None
+  ) -> None:
+    """Validates and attaches a deformation rig, or clears it when `None`.
+
+    When `rig` has helper joints, stores `rig` in `self.deformation_rig` and
+    updates `self.skinning_weights` to `rig.collapsed_skinning_weights()`. When
+    `rig` has no helper joints, clears `self.deformation_rig` to `None` and
+    stores `rig.skinning_weights` directly. When `rig` is `None`, clears
+    `self.deformation_rig` to `None`, refreshing `self.skinning_weights` from
+    the previous rig if one was attached.
+
+    The rig that is validated is `rig`, or the attached `self.deformation_rig`
+    when `rig` is `None`, because a rig assigned to the field directly was never
+    checked against the model.
+
+    On PyTorch, `skinning_weights` collapsed from helper joints is stored
+    detached from the autograd graph, so that the model can be deep-copied when
+    the weights of the rig require grad. Posing reads the weights of the
+    attached rig and still differentiates them.
+
+    On failure, `self` is left unchanged.
+
+    Args:
+      rig: Deformation rig to attach, or `None` to remove helper joints.
+
+    Raises:
+      ValueError: If the control joint names of the validated rig differ from
+        `self.joint_names`, if its `skinning_weights` shape does not equal
+        `(num_deformation_joints, self.num_vertices)` for its number of
+        deformation joints, or if `rig` has no helper joints but carries twist
+        drivers.
+      TypeError: If the `skinning_weights` of the validated rig is not an array
+        on this model's backend.
+    """
+    if rig is None:
+      if self.deformation_rig is not None:
+        self._validate_deformation_rig(self.deformation_rig)
+        collapsed = _collapsed_weights_for_model(self.deformation_rig)
+        # Assign `skinning_weights` before `deformation_rig` on every path: on
+        # PyTorch, `skinning_weights` is a `torch.nn.Module` buffer and rejects
+        # non-tensors with `TypeError`, so this keeps `self` unchanged on error.
+        self.skinning_weights = collapsed
+        self.deformation_rig = None
+      return
+    self._validate_deformation_rig(rig)
+    if rig.has_helper_joints:
+      collapsed = _collapsed_weights_for_model(rig)
+      self.skinning_weights = collapsed
+      self.deformation_rig = rig
+      return
+    if (rig.twist_driver_indices != gnm_deformation_rig.NO_TWIST_DRIVER).any():
+      raise ValueError(
+          'A deformation_rig without helper joints must not have twist drivers:'
+          ' the model clears deformation_rig and keeps only skinning_weights.'
+      )
+    self.skinning_weights = rig.skinning_weights
+    self.deformation_rig = None
+
   def to_numpy_data_dict(self) -> dict[str, Any]:
     """Returns a dictionary of the GNM data represented as NumPy arrays.
 
     All values are copies, so modifying the returned dict (or a GNM created from
     it with `from_gnm()`) never affects this instance, and vice versa.
+
+    When `self.deformation_rig` is `None`, `'deformation_rig'` is omitted so the
+    returned dict can be passed directly to `np.savez` without pickling `None`.
     """
     data_dict = {}
     for field in dataclasses.fields(self):
       val = getattr(self, field.name)
+      if field.name == 'deformation_rig' and val is None:
+        continue
       if enp.lazy.is_array(val):
         # Convert JAX, PyTorch or TF tensors to numpy. `Tensor.numpy()` may
         # share memory with the tensor, and NumPy arrays are the instance's own
