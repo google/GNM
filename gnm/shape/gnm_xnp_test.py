@@ -4983,5 +4983,316 @@ class DeformationRigPyTorchTest(parameterized.TestCase):
     )
 
 
+class BoneAlignedRotationsTracingAndPyTorchTest(parameterized.TestCase):
+  """Tracing and PyTorch tests for bone-aligned rotations and transforms."""
+
+  def test_pytorch_rotation_conversions_match_numpy(self):
+    pytorch_gnm = _make_bone_aligned_model(_BoneAlignedPyTorchGNM)
+    numpy_gnm = _make_bone_aligned_model(_BoneAlignedNumPyGNM)
+    orientations = pytorch_gnm.bone_aligned_template_joint_orientations
+    self.assertIsNotNone(orientations)
+    orientations_before = orientations.detach().cpu().numpy().copy()
+
+    sample_rotations = np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32)
+    rotations_batch_numpy = np.stack(
+        [sample_rotations, -0.7 * sample_rotations + 0.2], axis=0
+    ).astype(np.float32)
+    rotations_batch_torch = torch.tensor(
+        rotations_batch_numpy, dtype=torch.float32
+    )
+
+    world_torch = pytorch_gnm.bone_aligned_to_world_aligned_rotations(
+        rotations_batch_torch
+    )
+    world_numpy = numpy_gnm.bone_aligned_to_world_aligned_rotations(
+        rotations_batch_numpy
+    )
+    self.assertIsInstance(world_torch, torch.Tensor)
+    np.testing.assert_allclose(
+        world_torch.detach().cpu().numpy(), world_numpy, rtol=0.0, atol=1e-5
+    )
+
+    bone_torch = pytorch_gnm.world_aligned_to_bone_aligned_rotations(
+        world_torch
+    )
+    bone_numpy = numpy_gnm.world_aligned_to_bone_aligned_rotations(world_numpy)
+    self.assertIsInstance(bone_torch, torch.Tensor)
+    np.testing.assert_allclose(
+        bone_torch.detach().cpu().numpy(), bone_numpy, rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_array_equal(
+        orientations.detach().cpu().numpy(), orientations_before
+    )
+
+  @parameterized.named_parameters(
+      (
+          'unbatched',
+          (0.4,),
+          _SAMPLE_ROTATIONS,
+          _SAMPLE_TRANSLATION,
+      ),
+      (
+          'batched',
+          ((0.4,), (-0.2,)),
+          (
+              _SAMPLE_ROTATIONS,
+              (
+                  (0.025, 0.27, 0.165),
+                  (0.13, -0.045, 0.34),
+                  (0.305, 0.06, -0.08),
+              ),
+          ),
+          (_SAMPLE_TRANSLATION, (-0.1, 0.2, 0.3)),
+      ),
+  )
+  def test_pytorch_get_posed_joint_transforms_matches_numpy_and_differentiates(
+      self,
+      identity_values: Sequence[object],
+      rotation_values: Sequence[object],
+      translation_values: Sequence[object],
+  ):
+    pytorch_gnm = _make_bone_aligned_model(_BoneAlignedPyTorchGNM)
+    numpy_gnm = _make_bone_aligned_model(_BoneAlignedNumPyGNM)
+    orientations = pytorch_gnm.bone_aligned_template_joint_orientations
+    self.assertIsNotNone(orientations)
+    orientations_before = orientations.detach().cpu().numpy().copy()
+
+    identity_numpy = np.asarray(identity_values, dtype=np.float32)
+    rotations_numpy = np.asarray(rotation_values, dtype=np.float32)
+    translation_numpy = np.asarray(translation_values, dtype=np.float32)
+    expected_transforms = numpy_gnm.get_posed_joint_transforms(
+        identity=identity_numpy,
+        rotations=rotations_numpy,
+        translation=translation_numpy,
+    )
+
+    identity_input = torch.tensor(
+        identity_numpy, dtype=torch.float32, requires_grad=True
+    )
+    rotations_input = torch.tensor(
+        rotations_numpy, dtype=torch.float32, requires_grad=True
+    )
+    translation_input = torch.tensor(
+        translation_numpy, dtype=torch.float32, requires_grad=True
+    )
+    transforms = pytorch_gnm.get_posed_joint_transforms(
+        identity=identity_input,
+        rotations=rotations_input,
+        translation=translation_input,
+    )
+
+    self.assertIsInstance(transforms, torch.Tensor)
+    self.assertEqual(tuple(transforms.shape), expected_transforms.shape)
+    np.testing.assert_allclose(
+        transforms.detach().cpu().numpy(),
+        expected_transforms,
+        rtol=0.0,
+        atol=1e-5,
+    )
+    torch.sum(transforms**2).backward()
+    self.assertIsNotNone(identity_input.grad)
+    self.assertIsNotNone(rotations_input.grad)
+    self.assertIsNotNone(translation_input.grad)
+    self.assertTrue(np.all(np.isfinite(identity_input.grad.detach().numpy())))
+    self.assertTrue(np.all(np.isfinite(rotations_input.grad.detach().numpy())))
+    self.assertTrue(
+        np.all(np.isfinite(translation_input.grad.detach().numpy()))
+    )
+    self.assertGreater(float(identity_input.grad.abs().sum()), 0.0)
+    self.assertGreater(float(rotations_input.grad.abs().sum()), 0.0)
+    self.assertGreater(float(translation_input.grad.abs().sum()), 0.0)
+    np.testing.assert_array_equal(
+        identity_input.detach().numpy(), identity_numpy
+    )
+    np.testing.assert_array_equal(
+        rotations_input.detach().numpy(), rotations_numpy
+    )
+    np.testing.assert_array_equal(
+        translation_input.detach().numpy(), translation_numpy
+    )
+    np.testing.assert_array_equal(
+        orientations.detach().cpu().numpy(), orientations_before
+    )
+
+  def test_pytorch_bone_aligned_call_dtype_mismatch_raises_runtime_error(self):
+    pytorch_gnm = _make_bone_aligned_model(_BoneAlignedPyTorchGNM)
+    with self.assertRaises(RuntimeError):
+      pytorch_gnm(
+          rotations=torch.tensor(_SAMPLE_ROTATIONS, dtype=torch.float64),
+          translation=torch.tensor(_SAMPLE_TRANSLATION, dtype=torch.float64),
+      )
+
+  def test_jax_jit_bone_aligned_rotations_and_transforms_match_eager(self):
+    jax_gnm = _make_bone_aligned_model(_BoneAlignedJaxGNM)
+    identity = jnp.array([0.4], dtype=jnp.float32)
+    rotations = jnp.asarray(_SAMPLE_ROTATIONS, dtype=jnp.float32)
+    translation = jnp.asarray(_SAMPLE_TRANSLATION, dtype=jnp.float32)
+
+    eager_world = jax_gnm.bone_aligned_to_world_aligned_rotations(rotations)
+    eager_bone = jax_gnm.world_aligned_to_bone_aligned_rotations(eager_world)
+    eager_transforms = jax_gnm.get_posed_joint_transforms(
+        identity=identity, rotations=rotations, translation=translation
+    )
+    eager_vertices = jax_gnm(
+        identity=identity, rotations=rotations, translation=translation
+    )
+
+    @jax.jit
+    def traced_forward(identity_input, rotations_input, translation_input):
+      world = jax_gnm.bone_aligned_to_world_aligned_rotations(rotations_input)
+      bone = jax_gnm.world_aligned_to_bone_aligned_rotations(world)
+      transforms = jax_gnm.get_posed_joint_transforms(
+          identity=identity_input,
+          rotations=rotations_input,
+          translation=translation_input,
+      )
+      vertices = jax_gnm(
+          identity=identity_input,
+          rotations=rotations_input,
+          translation=translation_input,
+      )
+      return world, bone, transforms, vertices
+
+    jitted_world, jitted_bone, jitted_transforms, jitted_vertices = (
+        traced_forward(identity, rotations, translation)
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_world), np.asarray(eager_world), rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_bone), np.asarray(eager_bone), rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_transforms),
+        np.asarray(eager_transforms),
+        rtol=0.0,
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        np.asarray(jitted_vertices),
+        np.asarray(eager_vertices),
+        rtol=0.0,
+        atol=1e-5,
+    )
+
+    def loss(identity_input, rotations_input, translation_input):
+      _, _, transforms, vertices = traced_forward(
+          identity_input, rotations_input, translation_input
+      )
+      return jnp.sum(transforms**2) + jnp.sum(vertices**2)
+
+    value, (identity_gradient, rotations_gradient, translation_gradient) = (
+        jax.jit(jax.value_and_grad(loss, argnums=(0, 1, 2)))(
+            identity, rotations, translation
+        )
+    )
+    self.assertTrue(np.isfinite(float(value)))
+    self.assertEqual(identity_gradient.shape, (1,))
+    self.assertEqual(rotations_gradient.shape, (3, 3))
+    self.assertEqual(translation_gradient.shape, (3,))
+    self.assertTrue(np.all(np.isfinite(np.asarray(identity_gradient))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(rotations_gradient))))
+    self.assertTrue(np.all(np.isfinite(np.asarray(translation_gradient))))
+    self.assertGreater(float(jnp.abs(identity_gradient).sum()), 0.0)
+    self.assertGreater(float(jnp.abs(rotations_gradient).sum()), 0.0)
+    self.assertGreater(float(jnp.abs(translation_gradient).sum()), 0.0)
+
+  @parameterized.named_parameters(
+      ('graph', False),
+      ('xla', True),
+  )
+  def test_tf_function_bone_aligned_rotations_and_transforms_match_eager(
+      self, jit_compile: bool
+  ):
+    tensorflow_gnm = _make_bone_aligned_model(_BoneAlignedTensorFlowGNM)
+    identity_variable = tf.Variable([0.4], dtype=tf.float32)
+    rotations_variable = tf.Variable(_SAMPLE_ROTATIONS, dtype=tf.float32)
+    translation_variable = tf.Variable(_SAMPLE_TRANSLATION, dtype=tf.float32)
+
+    eager_world = tensorflow_gnm.bone_aligned_to_world_aligned_rotations(
+        tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32)
+    )
+    eager_bone = tensorflow_gnm.world_aligned_to_bone_aligned_rotations(
+        eager_world
+    )
+    eager_transforms = tensorflow_gnm.get_posed_joint_transforms(
+        identity=tf.constant([0.4], dtype=tf.float32),
+        rotations=tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32),
+        translation=tf.constant(_SAMPLE_TRANSLATION, dtype=tf.float32),
+    )
+    eager_vertices = tensorflow_gnm(
+        identity=tf.constant([0.4], dtype=tf.float32),
+        rotations=tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32),
+        translation=tf.constant(_SAMPLE_TRANSLATION, dtype=tf.float32),
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def traced_forward():
+      with tf.GradientTape() as tape:
+        world = tensorflow_gnm.bone_aligned_to_world_aligned_rotations(
+            rotations_variable
+        )
+        bone = tensorflow_gnm.world_aligned_to_bone_aligned_rotations(world)
+        transforms = tensorflow_gnm.get_posed_joint_transforms(
+            identity=identity_variable,
+            rotations=rotations_variable,
+            translation=translation_variable,
+        )
+        vertices = tensorflow_gnm(
+            identity=identity_variable,
+            rotations=rotations_variable,
+            translation=translation_variable,
+        )
+        loss = tf.reduce_sum(transforms**2) + tf.reduce_sum(vertices**2)
+      identity_gradient, rotations_gradient, translation_gradient = (
+          tape.gradient(
+              loss,
+              [identity_variable, rotations_variable, translation_variable],
+          )
+      )
+      return (
+          world,
+          bone,
+          transforms,
+          vertices,
+          identity_gradient,
+          rotations_gradient,
+          translation_gradient,
+      )
+
+    with self.assertNoLogs(level='WARNING'):
+      (
+          traced_world,
+          traced_bone,
+          traced_transforms,
+          traced_vertices,
+          identity_gradient,
+          rotations_gradient,
+          translation_gradient,
+      ) = traced_forward()
+
+    np.testing.assert_allclose(
+        traced_world.numpy(), eager_world.numpy(), rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        traced_bone.numpy(), eager_bone.numpy(), rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        traced_transforms.numpy(), eager_transforms.numpy(), rtol=0.0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        traced_vertices.numpy(), eager_vertices.numpy(), rtol=0.0, atol=1e-5
+    )
+    self.assertIsNotNone(identity_gradient)
+    self.assertIsNotNone(rotations_gradient)
+    self.assertIsNotNone(translation_gradient)
+    self.assertTrue(np.all(np.isfinite(identity_gradient.numpy())))
+    self.assertTrue(np.all(np.isfinite(rotations_gradient.numpy())))
+    self.assertTrue(np.all(np.isfinite(translation_gradient.numpy())))
+    self.assertGreater(float(np.abs(identity_gradient.numpy()).sum()), 0.0)
+    self.assertGreater(float(np.abs(rotations_gradient.numpy()).sum()), 0.0)
+    self.assertGreater(float(np.abs(translation_gradient.numpy()).sum()), 0.0)
+
+
 if __name__ == '__main__':
   absltest.main()
