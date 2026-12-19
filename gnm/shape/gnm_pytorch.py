@@ -34,7 +34,9 @@ Usage:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import dataclasses
+from typing import Self, override
 
 from absl import logging
 from etils import enp
@@ -65,6 +67,17 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
 
   The GNM class also surfaces useful data for down-stream users, e.g. the
   names of each expression dimension, and the topology of the mesh.
+
+  Module conversions routed through `_apply` (such as `.to()`, `.double()`,
+  `.float()`, `.cpu()`, and `.cuda()`) also convert
+  `deformation_rig.skinning_weights` when it is a `torch.Tensor`, replacing the
+  frozen `DeformationRig` only when the converted tensor is a new object and
+  leaving a non-tensor rig or `None` unchanged.
+
+  `copy.deepcopy` and `without_helper_joints()` deep copy `deformation_rig`.
+  PyTorch deep-copies only tensors that are graph leaves, so these raise
+  `RuntimeError` for a rig whose weights require grad and were computed from
+  other tensors.
 
   Shape dimensions are denoted:
   * N: Size of batch.
@@ -140,6 +153,23 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
         if field.name in self.__dict__:
           delattr(self, field.name)
         self.register_buffer(field.name, val, persistent=False)
+
+  @override
+  def _apply(
+      self,
+      fn: Callable[[torch.Tensor], torch.Tensor],
+      recurse: bool = True,
+  ) -> Self:
+    """Applies `fn` to buffers and, when tensor-valued, `deformation_rig`."""
+    super()._apply(fn, recurse=recurse)
+    rig = self.deformation_rig
+    if rig is not None and isinstance(rig.skinning_weights, torch.Tensor):
+      converted_weights = fn(rig.skinning_weights)
+      if converted_weights is not rig.skinning_weights:
+        self.deformation_rig = dataclasses.replace(
+            rig, skinning_weights=converted_weights
+        )
+    return self
 
   @classmethod
   def _get_np_module(cls) -> enp.NpModule:
