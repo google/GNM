@@ -354,7 +354,10 @@ class IterativeDetectorTest(parameterized.TestCase):
         model=model, max_prediction_steps=2
     )
 
-    self.assertEmpty(detector.predict_from_image(_blank_image()))
+    with np.errstate(over='raise', invalid='raise'):
+      caller_policy = np.geterr()
+      self.assertEmpty(detector.predict_from_image(_blank_image()))
+      self.assertEqual(np.geterr(), caller_policy)
     self.assertLen(model.recorded_rois, 1)
 
   def test_later_step_oversized_image_raises(self):
@@ -403,7 +406,10 @@ class IterativeDetectorTest(parameterized.TestCase):
         convergence_iou=None,
     )
 
-    with self.assertLogs(level='WARNING') as captured_logs:
+    with (
+        np.errstate(over='raise', invalid='raise'),
+        self.assertLogs(level='WARNING') as captured_logs,
+    ):
       self.assertEmpty(detector.predict_from_image(_blank_image()))
     self.assertLen(captured_logs.output, 1)
     self.assertRegex(
