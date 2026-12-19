@@ -2266,6 +2266,43 @@ class DeformationRigPosingTest(parameterized.TestCase):
     )
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_prunes_deformation_rig_weights(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    pruned = _make_bone_aligned_model(placeholder_class)
+    pruned.set_deformation_rig(_make_helper_rig(pruned))
+    keep = np.array([0, 2, 4], dtype=np.int32)
+    pruned.prune_vertices(keep)
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+
+    np.testing.assert_allclose(
+        gnm_common.to_numpy(pruned.deformation_rig.skinning_weights),
+        np.asarray(_HELPER_WEIGHTS, dtype=np.float32)[:, keep],
+    )
+    actual = pruned.vertex_positions_world(
+        pruned.template_vertex_positions,
+        pruned.template_joint_positions,
+        rotations,
+        translation,
+    )
+    expected = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+    np.testing.assert_allclose(
+        gnm_common.to_numpy(actual),
+        gnm_common.to_numpy(expected)[keep],
+        rtol=0.0,
+        atol=1e-6,
+    )
+    self.assertIsNotNone(placeholder_class.from_gnm(pruned).deformation_rig)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
   def test_apply_linear_blend_skinning_uses_deformation_rig(
       self, placeholder_class: _PlaceholderGNMClass
   ):
