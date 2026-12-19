@@ -19,14 +19,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 import copy
 import dataclasses
+import enum
 import itertools
 import types
-import typing
+from typing import Any, cast
 from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from etils import enp
+from etils import epath
 from gnm import gnm_specs
 from gnm.shape import gnm_common
 from gnm.shape import gnm_data_loader
@@ -257,9 +259,9 @@ class GNMXnpTest(absltest.TestCase):
 
     gnm.template_vertex_positions[0, 0] = 1.0
     gnm.quads[0, 0] = 1
-    typing.cast(list[str], gnm.joint_names).append('joint2')
+    cast(list[str], gnm.joint_names).append('joint2')
     source.template_joint_positions[0, 0] = 1.0
-    typing.cast(list[str], source.vertex_group_names).append('group2')
+    cast(list[str], source.vertex_group_names).append('group2')
 
     np.testing.assert_array_equal(
         source.template_vertex_positions, np.zeros((1, 3))
@@ -2404,6 +2406,142 @@ class DeformationRigPosingTest(parameterized.TestCase):
           np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32),
           np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32),
       )
+
+
+_CONCRETE_BACKENDS = (
+    ('numpy', gnm_numpy.GNM),
+    ('jax', gnm_jax.GNM),
+    ('tensorflow', gnm_tensorflow.GNM),
+    ('pytorch', gnm_pytorch.GNM),
+)
+
+
+def _save_model_dict_to_npz(
+    output_path: epath.Path, data_dict: dict[str, Any]
+) -> None:
+  """Flattens any `deformation_rig` and writes `data_dict` to an `.npz` file."""
+  arrays = {
+      key: value.value if isinstance(value, enum.Enum) else value
+      for key, value in data_dict.items()
+      if key != 'deformation_rig'
+  }
+  rig = data_dict.get('deformation_rig')
+  if rig is not None:
+    arrays.update(rig.to_flat_dict())
+  np.savez(output_path, **arrays)
+
+
+class DeformationRigFileLoadingTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_round_trip_with_rig_without_pickle(
+      self, gnm_class: _ConcreteGNMClass
+  ):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    source.set_deformation_rig(_make_helper_rig(source))
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'model_with_rig.npz'
+    )
+    _save_model_dict_to_npz(output_path, source.to_numpy_data_dict())
+
+    with np.load(output_path, allow_pickle=False) as archive:
+      self.assertIn(f'{gnm_deformation_rig.KEY_PREFIX}joint_names', archive)
+
+    with self.assertNoLogs(level='WARNING'):
+      loaded = gnm_class.from_custom_file(output_path)
+
+    loaded_rig = loaded.deformation_rig
+    self.assertIsNotNone(loaded_rig)
+    self.assertIs(
+        enp.get_np_module(loaded_rig.skinning_weights),
+        loaded.xnp,
+    )
+    self.assertEqual(
+        loaded_rig.joint_names,
+        ('root', 'spine', 'arm', 'arm_twist'),
+    )
+    np.testing.assert_allclose(
+        np.asarray(loaded_rig.skinning_weights),
+        _HELPER_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(loaded.skinning_weights),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    rotations = loaded.xnp.asarray(_SAMPLE_ROTATIONS, dtype=loaded.xnp.float32)
+    translation = loaded.xnp.asarray(
+        _SAMPLE_TRANSLATION, dtype=loaded.xnp.float32
+    )
+    loaded_vertices = loaded.vertex_positions_world(
+        loaded.template_vertex_positions,
+        loaded.template_joint_positions,
+        rotations,
+        translation,
+    )
+    source_vertices = source.vertex_positions_world(
+        source.template_vertex_positions,
+        source.template_joint_positions,
+        np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32),
+        np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        np.asarray(loaded_vertices),
+        np.asarray(source_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_without_rig_keys_leaves_rig_none(
+      self, gnm_class: _ConcreteGNMClass
+  ):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'model_without_rig.npz'
+    )
+    _save_model_dict_to_npz(output_path, source.to_numpy_data_dict())
+
+    with np.load(output_path, allow_pickle=False) as archive:
+      self.assertNotIn(f'{gnm_deformation_rig.KEY_PREFIX}joint_names', archive)
+
+    with self.assertNoLogs(level='WARNING'):
+      loaded = gnm_class.from_custom_file(output_path)
+
+    self.assertIsNone(loaded.deformation_rig)
+
+  def test_from_custom_file_partial_rig_keys_raises_key_error(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    source.set_deformation_rig(_make_helper_rig(source))
+    data_dict = source.to_numpy_data_dict()
+    rig = data_dict.pop('deformation_rig')
+    flat_rig = rig.to_flat_dict()
+    del flat_rig[f'{gnm_deformation_rig.KEY_PREFIX}twist_fractions']
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'partial_rig.npz'
+    )
+    _save_model_dict_to_npz(output_path, data_dict | flat_rig)
+
+    with self.assertRaisesRegex(KeyError, 'Missing deformation rig keys'):
+      gnm_numpy.GNM.from_custom_file(output_path)
+
+  def test_from_custom_file_unknown_rig_key_raises_value_error(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    source.set_deformation_rig(_make_helper_rig(source))
+    data_dict = source.to_numpy_data_dict()
+    rig = data_dict.pop('deformation_rig')
+    flat_rig = rig.to_flat_dict()
+    flat_rig[f'{gnm_deformation_rig.KEY_PREFIX}extra_key'] = np.array([1])
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'unknown_rig_key.npz'
+    )
+    _save_model_dict_to_npz(output_path, data_dict | flat_rig)
+
+    with self.assertRaisesRegex(ValueError, 'Unknown deformation rig keys'):
+      gnm_numpy.GNM.from_custom_file(output_path)
 
 
 if __name__ == '__main__':

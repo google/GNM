@@ -18,6 +18,7 @@ import io
 from typing import Any
 
 from etils import epath
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_shape_specs_utils
 from gnm.shape.data.versions import gnm_models_catalog
 from gnm.shape.data.versions import gnm_specs
@@ -97,8 +98,11 @@ def load_model_from_custom_file(
     A dictionary of GNM data.
 
   Raises:
+    KeyError: If the file contains some `deformation_rig/` keys but not all
+      five required keys.
     ValueError: If the file does not exist, if required fields are missing
-      during type standardization, or if its version or variant is unknown.
+      during type standardization, if its version or variant is unknown, or if
+      `deformation_rig/` entries contain an unknown key or invalid values.
   """
   model_file = epath.Path(model_file)
   if not model_file.exists():
@@ -124,14 +128,23 @@ def _load_custom_gnm_data_from_bytes(
 def _standardize_gnm_data_types(data: dict[str, Any]) -> dict[str, Any]:
   """Standardizes the GNM data data types in-place.
 
-  The data loaded from the .npz model files are defined as Numpy arrays. This
-  function converts the items to their expected Python types.
+  The data loaded from the .npz model files are defined as NumPy arrays. This
+  function converts the items to their expected Python types and folds any
+  `deformation_rig/` entries into a single `deformation_rig` `DeformationRig`
+  entry via `DeformationRig.from_flat_dict()`.
 
   Args:
     data: The GNM data dict to standardize.
 
   Returns:
     The GNM data dict with standardized data types.
+
+  Raises:
+    KeyError: If `data` contains some `deformation_rig/` keys but not all five
+      required keys.
+    ValueError: If a required attribute is missing, if `version` or `variant` is
+      unknown, or if `deformation_rig/` entries contain an unknown key or do not
+      form a valid `DeformationRig`.
   """
   keys_to_standardize = (
       'version',
@@ -164,6 +177,16 @@ def _standardize_gnm_data_types(data: dict[str, Any]) -> dict[str, Any]:
       'vertex_group_names',
   ):
     data[key] = [str(v) for v in data[key]]
+
+  rig_keys = [
+      key for key in data if key.startswith(gnm_deformation_rig.KEY_PREFIX)
+  ]
+  if rig_keys:
+    rig_data = {key: data[key] for key in rig_keys}
+    rig = gnm_deformation_rig.DeformationRig.from_flat_dict(rig_data)
+    for key in rig_keys:
+      del data[key]
+    data['deformation_rig'] = rig
 
   return data
 

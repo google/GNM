@@ -28,6 +28,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from etils import epath
 from gnm.shape import gnm_data_loader
+from gnm.shape import gnm_deformation_rig
 from gnm.shape.data.versions import gnm_specs
 from gnm.shape.data.versions import gnm_test_catalog
 from gnm.shape.oss_data_loaders import oss_data_loaders
@@ -61,6 +62,17 @@ def _get_dummy_gnm_data_dict() -> dict[str, Any]:
       'vertex_groups': np.zeros((1, 1)),
       'vertex_group_names': ['group1'],
   }
+
+
+def _make_placeholder_helper_rig() -> gnm_deformation_rig.DeformationRig:
+  """Returns a 1-control-joint, 1-helper-joint placeholder rig."""
+  return gnm_deformation_rig.DeformationRig(
+      joint_names=('joint1', 'joint1_twist'),
+      skinning_weights=np.array([[0.4], [0.6]], dtype=np.float32),
+      control_joint_indices=(0, 0),
+      twist_driver_indices=(gnm_deformation_rig.NO_TWIST_DRIVER, 0),
+      twist_fractions=(0.0, 0.5),
+  )
 
 
 class GNMDataTest(parameterized.TestCase):
@@ -142,6 +154,59 @@ class GNMCustomFileLoadingTest(parameterized.TestCase):
     local_path = self._write_model(version='99.0')
 
     with self.assertRaisesRegex(ValueError, 'Unknown GNM version: 99.0'):
+      gnm_data_loader.load_model_from_custom_file(local_path)
+
+  def test_load_model_from_custom_file_folds_deformation_rig_keys(self):
+    rig = _make_placeholder_helper_rig()
+    local_path = self._write_model(name='with_rig.npz', **rig.to_flat_dict())
+
+    data = gnm_data_loader.load_model_from_custom_file(local_path)
+
+    self.assertEmpty([
+        key for key in data if key.startswith(gnm_deformation_rig.KEY_PREFIX)
+    ])
+    loaded_rig = data['deformation_rig']
+    self.assertIsInstance(loaded_rig, gnm_deformation_rig.DeformationRig)
+    self.assertEqual(loaded_rig.joint_names, rig.joint_names)
+    np.testing.assert_array_equal(
+        loaded_rig.skinning_weights, rig.skinning_weights
+    )
+    np.testing.assert_array_equal(
+        loaded_rig.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        loaded_rig.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        loaded_rig.twist_fractions, rig.twist_fractions
+    )
+
+  def test_load_model_from_custom_file_without_rig_keys_omits_deformation_rig(
+      self,
+  ):
+    local_path = self._write_model(name='without_rig.npz')
+
+    data = gnm_data_loader.load_model_from_custom_file(local_path)
+
+    self.assertNotIn('deformation_rig', data)
+
+  def test_load_model_from_custom_file_partial_rig_keys_raises_key_error(self):
+    rig_dict = _make_placeholder_helper_rig().to_flat_dict()
+    dropped_key = f'{gnm_deformation_rig.KEY_PREFIX}twist_fractions'
+    del rig_dict[dropped_key]
+    local_path = self._write_model(name='partial_rig.npz', **rig_dict)
+
+    with self.assertRaisesRegex(
+        KeyError, f'Missing deformation rig keys: {dropped_key}'
+    ):
+      gnm_data_loader.load_model_from_custom_file(local_path)
+
+  def test_load_model_from_custom_file_unknown_rig_key_raises_value_error(self):
+    rig_dict = _make_placeholder_helper_rig().to_flat_dict()
+    rig_dict[f'{gnm_deformation_rig.KEY_PREFIX}unexpected'] = np.array([1])
+    local_path = self._write_model(name='unknown_rig_key.npz', **rig_dict)
+
+    with self.assertRaisesRegex(ValueError, 'Unknown deformation rig keys'):
       gnm_data_loader.load_model_from_custom_file(local_path)
 
 

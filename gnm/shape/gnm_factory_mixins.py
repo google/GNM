@@ -46,13 +46,24 @@ class GNMFactoryMethodsMixin:
     """Creates a GNM instance from a custom model file.
 
     The model file must be an .npz archive containing all the expected GNM
-    attributes. Extra attributes are ignored.
+    attributes. If the file contains `deformation_rig/` entries, a
+    `DeformationRig` is reconstructed on this class's backend and attached to
+    the returned model without logging an extra-fields warning. Other extra
+    attributes are ignored.
 
     Args:
       model_file: Path to the GNM model file (.npz) as Path or str.
 
     Returns:
       A GNM instance loaded with the model weights.
+
+    Raises:
+      KeyError: If the file contains some `deformation_rig/` keys but not all
+        five required keys.
+      ValueError: If required GNM model fields are missing from the file, if an
+        unknown key appears under `deformation_rig/`, or if the deformation rig
+        entries are invalid or do not match the model's control joints or vertex
+        count.
     """
     model_data = gnm_data_loader.load_model_from_custom_file(model_file)
     extra_fields = gnm_data_schema.get_extra_fields(model_data)
