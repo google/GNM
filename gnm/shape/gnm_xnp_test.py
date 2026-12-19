@@ -4291,6 +4291,91 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
     with self.assertRaisesRegex(ValueError, expected_regex):
       gnm_class.from_custom_file(output_path)
 
+  def test_without_helper_joints_numpy_with_helpers_shares_no_memory(self):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    expected_weights = np.asarray(gnm.skinning_weights).copy()
+    expected_helper_weights = np.asarray(rig.skinning_weights).copy()
+    expected_template = np.asarray(gnm.template_vertex_positions).copy()
+
+    collapsed = gnm.without_helper_joints()
+    collapsed.skinning_weights[...] = -3.0
+    collapsed.template_vertex_positions[...] = 99.0
+
+    np.testing.assert_array_equal(gnm.skinning_weights, expected_weights)
+    np.testing.assert_array_equal(
+        gnm.template_vertex_positions, expected_template
+    )
+    deformation_rig = gnm.deformation_rig
+    self.assertIsNotNone(deformation_rig)
+    np.testing.assert_array_equal(
+        deformation_rig.skinning_weights, expected_helper_weights
+    )
+
+  def test_without_helper_joints_numpy_without_helpers_shares_no_memory(self):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    expected_weights = np.asarray(gnm.skinning_weights).copy()
+    expected_template = np.asarray(gnm.template_vertex_positions).copy()
+
+    collapsed = gnm.without_helper_joints()
+    collapsed.skinning_weights[...] = -3.0
+    collapsed.template_vertex_positions[...] = 99.0
+
+    np.testing.assert_array_equal(gnm.skinning_weights, expected_weights)
+    np.testing.assert_array_equal(
+        gnm.template_vertex_positions, expected_template
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_without_helper_joints_without_helpers_poses_like_original(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    collapsed = gnm.without_helper_joints()
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+
+    np.testing.assert_allclose(
+        np.asarray(collapsed(rotations=rotations, translation=translation)),
+        np.asarray(gnm(rotations=rotations, translation=translation)),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_TO_CONCRETE_BACKENDS)
+  def test_without_helper_joints_result_data_dict_and_file_omit_rig(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      concrete_class: _ConcreteGNMClass,
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    expected_data_dict = {
+        key: value
+        for key, value in gnm.to_numpy_data_dict().items()
+        if key != 'deformation_rig'
+    }
+
+    collapsed = gnm.without_helper_joints()
+    collapsed_data_dict = collapsed.to_numpy_data_dict()
+    self.assertNotIn('deformation_rig', collapsed_data_dict)
+    _assert_data_dicts_equal(self, collapsed_data_dict, expected_data_dict)
+
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'without_helpers.npz'
+    )
+    _save_model_dict_to_npz(output_path, collapsed_data_dict)
+    with np.load(output_path, allow_pickle=False) as archive:
+      self.assertEmpty([
+          key
+          for key in archive.files
+          if key.startswith(gnm_deformation_rig.KEY_PREFIX)
+      ])
+    with self.assertNoLogs(level='WARNING'):
+      reloaded = concrete_class.from_custom_file(output_path)
+    self.assertIsNone(reloaded.deformation_rig)
+
 
 if __name__ == '__main__':
   absltest.main()
