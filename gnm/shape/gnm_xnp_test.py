@@ -4126,6 +4126,16 @@ def _assert_data_dicts_equal(
       test_case.assertEqual(actual_value, expected_value)
 
 
+def _to_backend_int_indices(
+    gnm: gnm_xnp.GNM, indices: Sequence[int]
+) -> enpt.IntArray:
+  """Converts Python integer indices into a backend-native int32 array."""
+  xnp = gnm.xnp
+  if xnp is torch:
+    return torch.tensor(indices, dtype=torch.int32)
+  return xnp.asarray(indices, dtype=xnp.int32)
+
+
 class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
   """Serialization, collapse, and vertex-pruning tests for deformation rigs."""
 
@@ -4375,6 +4385,197 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
     with self.assertNoLogs(level='WARNING'):
       reloaded = concrete_class.from_custom_file(output_path)
     self.assertIsNone(reloaded.deformation_rig)
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          ('python_list', [4, 2, 0]),
+          ('int64_numpy_array', np.array([4, 2, 0], dtype=np.int64)),
+      ))
+  )
+  def test_prune_vertices_accepts_array_like_indices(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      keep_vertices: npt.ArrayLike,
+  ):
+    reference = _make_bone_aligned_model(placeholder_class)
+    reference.set_deformation_rig(_make_helper_rig(reference))
+    candidate = copy.deepcopy(reference)
+
+    reference.prune_vertices(np.array([4, 2, 0], dtype=np.int32))
+    candidate.prune_vertices(keep_vertices)
+
+    _assert_data_dicts_equal(
+        self, candidate.to_numpy_data_dict(), reference.to_numpy_data_dict()
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_accepts_backend_native_indices(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    reference = _make_bone_aligned_model(placeholder_class)
+    reference.set_deformation_rig(_make_helper_rig(reference))
+    candidate = copy.deepcopy(reference)
+
+    reference.prune_vertices(np.array([4, 2, 0], dtype=np.int32))
+    candidate.prune_vertices(_to_backend_int_indices(candidate, [4, 2, 0]))
+
+    _assert_data_dicts_equal(
+        self, candidate.to_numpy_data_dict(), reference.to_numpy_data_dict()
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_commutes_with_without_helper_joints(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm_prune_first = _make_bone_aligned_model(placeholder_class)
+    gnm_prune_first.set_deformation_rig(_make_helper_rig(gnm_prune_first))
+    gnm_collapse_first = copy.deepcopy(gnm_prune_first)
+    keep_vertices = np.array([3, 1, 2, 0], dtype=np.int32)
+
+    gnm_prune_first.prune_vertices(keep_vertices)
+    pruned_then_collapsed = gnm_prune_first.without_helper_joints()
+
+    collapsed_then_pruned = gnm_collapse_first.without_helper_joints()
+    collapsed_then_pruned.prune_vertices(keep_vertices)
+
+    _assert_data_dicts_equal(
+        self,
+        pruned_then_collapsed.to_numpy_data_dict(),
+        collapsed_then_pruned.to_numpy_data_dict(),
+    )
+    xnp = pruned_then_collapsed.xnp
+    rotations = xnp.asarray(_SAMPLE_ROTATIONS, dtype=xnp.float32)
+    translation = xnp.asarray(_SAMPLE_TRANSLATION, dtype=xnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(
+            pruned_then_collapsed(rotations=rotations, translation=translation)
+        ),
+        np.asarray(
+            collapsed_then_pruned(rotations=rotations, translation=translation)
+        ),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_TO_CONCRETE_BACKENDS)
+  def test_prune_vertices_result_round_trips_through_file_and_from_gnm(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      concrete_class: _ConcreteGNMClass,
+  ):
+    pruned = _make_bone_aligned_model(placeholder_class)
+    pruned.set_deformation_rig(_make_helper_rig(pruned))
+    pruned.prune_vertices(np.array([4, 2, 0, 1], dtype=np.int32))
+    pruned_rig = pruned.deformation_rig
+    self.assertIsNotNone(pruned_rig)
+
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'pruned_helpers.npz'
+    )
+    _save_model_dict_to_npz(output_path, pruned.to_numpy_data_dict())
+    with self.assertNoLogs(level='WARNING'):
+      reloaded = concrete_class.from_custom_file(output_path)
+    via_numpy = concrete_class.from_gnm(gnm_numpy.GNM.from_gnm(pruned))
+
+    _assert_rigs_equal(
+        self, reloaded.deformation_rig, pruned_rig, expected_xnp=pruned.xnp
+    )
+    _assert_rigs_equal(
+        self, via_numpy.deformation_rig, pruned_rig, expected_xnp=pruned.xnp
+    )
+    _assert_data_dicts_equal(
+        self, reloaded.to_numpy_data_dict(), pruned.to_numpy_data_dict()
+    )
+    rotations = pruned.xnp.asarray(_SAMPLE_ROTATIONS, dtype=pruned.xnp.float32)
+    translation = pruned.xnp.asarray(
+        _SAMPLE_TRANSLATION, dtype=pruned.xnp.float32
+    )
+    expected_vertices = pruned(rotations=rotations, translation=translation)
+    np.testing.assert_allclose(
+        np.asarray(reloaded(rotations=rotations, translation=translation)),
+        np.asarray(expected_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(via_numpy(rotations=rotations, translation=translation)),
+        np.asarray(expected_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          (
+              'identity_rig',
+              (
+                  gnm_deformation_rig.NO_TWIST_DRIVER,
+                  gnm_deformation_rig.NO_TWIST_DRIVER,
+                  gnm_deformation_rig.NO_TWIST_DRIVER,
+              ),
+              (0.0, 0.0, 0.0),
+          ),
+          (
+              'self_driven_twist_rig',
+              (
+                  gnm_deformation_rig.NO_TWIST_DRIVER,
+                  gnm_deformation_rig.NO_TWIST_DRIVER,
+                  2,
+              ),
+              (0.0, 0.0, 0.0),
+          ),
+      ))
+  )
+  def test_prune_vertices_preserves_directly_assigned_helperless_rig(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      twist_driver_indices: tuple[int, ...],
+      twist_fractions: tuple[float, ...],
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+    direct_rig = gnm_deformation_rig.DeformationRig(
+        joint_names=gnm.joint_names,
+        skinning_weights=gnm.xnp.asarray(
+            _REPLACEMENT_WEIGHTS, dtype=gnm.xnp.float32
+        ),
+        control_joint_indices=(0, 1, 2),
+        twist_driver_indices=twist_driver_indices,
+        twist_fractions=twist_fractions,
+    )
+    gnm.deformation_rig = direct_rig
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+    full_vertices = gnm(rotations=rotations, translation=translation)
+
+    keep_vertices = np.array([4, 2, 0], dtype=np.int32)
+    gnm.prune_vertices(keep_vertices)
+
+    pruned_rig = gnm.deformation_rig
+    self.assertIsNotNone(pruned_rig)
+    self.assertFalse(pruned_rig.has_helper_joints)
+    self.assertEqual(pruned_rig.joint_names, direct_rig.joint_names)
+    np.testing.assert_array_equal(
+        pruned_rig.twist_driver_indices, direct_rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        pruned_rig.twist_fractions, direct_rig.twist_fractions
+    )
+    expected_sliced = np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32)[
+        :, keep_vertices
+    ]
+    np.testing.assert_array_equal(
+        np.asarray(pruned_rig.skinning_weights), expected_sliced
+    )
+    np.testing.assert_array_equal(
+        np.asarray(gnm.skinning_weights), expected_sliced
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm(rotations=rotations, translation=translation)),
+        np.asarray(full_vertices)[keep_vertices],
+        rtol=0.0,
+        atol=1e-6,
+    )
 
 
 if __name__ == '__main__':
