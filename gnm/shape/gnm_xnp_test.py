@@ -275,6 +275,41 @@ class GNMXnpTest(absltest.TestCase):
       )
 
 
+class NumJointsTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_num_joints_uses_joint_names_when_weights_have_extra_rows(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = placeholder_class.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION,
+        template_joint_positions=np.zeros((2, 3), dtype=np.float32),
+        joint_identity_basis=np.zeros((1, 2, 3), dtype=np.float32),
+        joint_names=['root', 'child'],
+        joint_parent_indices=np.array([0, 0], dtype=np.int32),
+        skinning_weights=np.zeros((5, 1), dtype=np.float32),
+        joint_regressor=np.zeros((2, 1), dtype=np.float32),
+        pose_correctives_regressor=np.zeros((2 * 9, 3), dtype=np.float32),
+        bone_aligned_template_joint_orientations=np.tile(
+            np.eye(3, dtype=np.float32), (2, 1, 1)
+        ),
+    )
+    xnp = gnm.xnp
+    identity = xnp.zeros((1,), dtype=xnp.float32)
+    rotations = xnp.zeros((2, 3), dtype=xnp.float32)
+    translation = xnp.zeros((3,), dtype=xnp.float32)
+
+    self.assertEqual(gnm.num_joints, 2)
+    np.testing.assert_array_equal(
+        gnm.joint_connections, np.array([[0, 1]], dtype=np.int32)
+    )
+    self.assertEqual(
+        gnm.get_posed_joint_transforms(identity, rotations, translation).shape,
+        (2, 4, 4),
+    )
+    self.assertEqual(gnm.compute_pose_correctives(rotations).shape, (1, 3))
+
+
 class RotationFrameConversionTest(parameterized.TestCase):
 
   @parameterized.product(
