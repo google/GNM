@@ -1212,7 +1212,8 @@ class GNM(gnm_base.GNMBase):
     """Prunes model vertices in-place.
 
     Faces that lose a vertex are removed together with their texture
-    coordinates. Cached properties derived from the mesh are recomputed on next
+    coordinates. The skinning weights of an attached `deformation_rig` are
+    pruned too. Cached properties derived from the mesh are recomputed on next
     access. `mirror_indices` is left unchanged.
 
     Args:
@@ -1234,6 +1235,18 @@ class GNM(gnm_base.GNMBase):
     self.skinning_weights = gnm_common.take(
         self.skinning_weights, keep_vertices, axis=1, xnp=xnp
     )
+    if self.deformation_rig is not None:
+      # Posing reads the (D, V) weights of the attached rig, so they must be
+      # pruned together with the collapsed (J, V) `skinning_weights`.
+      self.deformation_rig = dataclasses.replace(
+          self.deformation_rig,
+          skinning_weights=gnm_common.take(
+              self.deformation_rig.skinning_weights,
+              keep_vertices,
+              axis=1,
+              xnp=xnp,
+          ),
+      )
     self.joint_regressor = gnm_common.take(
         self.joint_regressor, keep_vertices, axis=1, xnp=xnp
     )
