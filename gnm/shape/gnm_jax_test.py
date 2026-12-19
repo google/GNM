@@ -225,6 +225,21 @@ class GNMJaxTest(parameterized.TestCase):
       version=_MAINTAINED_MAJOR_GNM_VERSIONS,
       variant=tuple(_SUPPORTED_VARIANTS),
   )
+  def test_compute_vertex_normals_under_jit(self, version: str, variant: Any):
+    gnm, _ = self._get_jax_and_numpy_gnms(version, variant)
+    vertices = gnm()
+
+    desired = gnm.compute_vertex_normals(vertices)
+    actual = jax.jit(gnm.compute_vertex_normals)(vertices)
+
+    np.testing.assert_allclose(
+        np.asarray(actual), np.asarray(desired), rtol=1e-5, atol=1e-6
+    )
+
+  @parameterized.product(
+      version=_MAINTAINED_MAJOR_GNM_VERSIONS,
+      variant=tuple(_SUPPORTED_VARIANTS),
+  )
   def test_bad_shape(self, version: str, variant: Any):
     """Badly shaped parameter should throw an error."""
     gnm, gnm_np = self._get_jax_and_numpy_gnms(version, variant)
