@@ -61,6 +61,48 @@ class RegionOfInterestTest(parameterized.TestCase):
     roi_height_width = (int(roi_rect.height), int(roi_rect.width))
     np.testing.assert_allclose(roi_image, np.zeros(roi_height_width))
 
+  @parameterized.parameters(
+      # (top_left, source size, destination size); all prescale the image.
+      ((0.0, 0.0), 1024.0, 128.0),
+      ((0.0, 0.0), 1024.0, 256.0),
+      ((100.0, 150.0), 700.0, 64.0),
+      ((100.0, 150.0), 700.0, 128.0),
+      ((100.0, 150.0), 700.0, 256.0),
+  )
+  def test_extract_prescaled_matches_direct_warp(
+      self, top_left: tuple[float, float], source_size: float, size: float
+  ):
+    """Tests that prescaling does not shift the extracted ROI."""
+    # Channel 0 is the x coordinate and channel 1 the y coordinate. Area and
+    # bilinear resampling reproduce a linear ramp, so the difference from a
+    # direct warp of the full image is the shift of the prescaled ROI, in
+    # source pixels.
+    y, x = np.mgrid[:1024, :1024].astype(np.float32)
+    image = np.stack([x, y], axis=-1)
+    roi = region_of_interest.ROI(
+        source_rectangle=rectangle.Rectangle(
+            top_left=top_left, size=(source_size, source_size)
+        ),
+        destination_rectangle=rectangle.Rectangle(size=np.array((size, size))),
+    )
+    self.assertLess(roi.roi_scale * 2.0, 1.0)
+
+    actual = roi.extract_image(image)
+    expected = cv2.warpAffine(
+        image,
+        roi.source_to_roi_transform,
+        roi.destination_size,
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+    # Away from the border, the prescaled ROI is not shifted along either axis.
+    # Per pixel, area resampling at a fractional scale still differs from the
+    # direct warp by up to about a quarter of a pixel.
+    shift = (actual - expected)[4:-4, 4:-4]
+    np.testing.assert_allclose(shift.mean(axis=(0, 1)), 0.0, atol=0.1)
+    np.testing.assert_allclose(shift, 0.0, atol=0.3)
+
   def test_extract_raises_error(self):
     invalid_size = np.iinfo(np.short).max + 1
     image = np.zeros((invalid_size, invalid_size), dtype=np.uint8)
