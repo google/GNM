@@ -40,6 +40,7 @@ from gnm.shape import gnm_numpy
 from gnm.shape import gnm_pytorch
 from gnm.shape import gnm_tensorflow
 from gnm.shape import gnm_testing_factory_mixins
+from gnm.shape import gnm_typing
 from gnm.shape import gnm_xnp
 from gnm.shape.data.versions import gnm_test_catalog
 import jax
@@ -47,6 +48,8 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import tensorflow as tf
+
+enpt = gnm_typing.enpt
 
 _TEST_MAJOR_VERSION = gnm_numpy.GNMMajorVersion(
     gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
@@ -2636,11 +2639,14 @@ class DeformationRigPosingTest(parameterized.TestCase):
         atol=1e-5,
     )
 
-  def test_vertex_positions_world_rejects_mismatched_control_joints(self):
-    gnm = _make_bone_aligned_model(PlaceholderGNM)
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_vertex_positions_world_rejects_mismatched_control_joints(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
     gnm.deformation_rig = gnm_deformation_rig.DeformationRig(
         joint_names=('root', 'spine', 'spine_twist'),
-        skinning_weights=np.zeros((3, 5), dtype=np.float32),
+        skinning_weights=gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32),
         control_joint_indices=(0, 1, 1),
         twist_driver_indices=(
             gnm_deformation_rig.NO_TWIST_DRIVER,
@@ -2650,17 +2656,22 @@ class DeformationRigPosingTest(parameterized.TestCase):
         twist_fractions=(0.0, 0.0, 0.5),
     )
 
-    with self.assertRaisesRegex(ValueError, 'control joints'):
+    with self.assertRaisesRegex(
+        ValueError, r'2 control joints.*joint_names has 3 entries'
+    ):
       gnm.vertex_positions_world(
           gnm.template_vertex_positions,
           gnm.template_joint_positions,
-          np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32),
-          np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32),
+          gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32),
+          gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32),
       )
 
-  def test_vertex_positions_world_rejects_twist_without_orientations(self):
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_vertex_positions_world_rejects_twist_without_orientations(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
     gnm = _make_bone_aligned_model(
-        PlaceholderGNM, orientations=None, with_orientations=False
+        placeholder_class, orientations=None, with_orientations=False
     )
     gnm.set_deformation_rig(_make_helper_rig(gnm))
 
@@ -2670,8 +2681,8 @@ class DeformationRigPosingTest(parameterized.TestCase):
       gnm.vertex_positions_world(
           gnm.template_vertex_positions,
           gnm.template_joint_positions,
-          np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32),
-          np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32),
+          gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32),
+          gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32),
       )
 
 
@@ -3114,6 +3125,143 @@ class PruneVerticesDeformationRigTest(parameterized.TestCase):
     self.assertIs(gnm.template_vertex_positions, original_vertices)
     self.assertIs(gnm.skinning_weights, original_weights)
     self.assertIs(gnm.deformation_rig, bad_rig)
+
+
+def _batched_posing_inputs(
+    gnm: gnm_xnp.GNM,
+) -> tuple[
+    enpt.FloatArray,
+    enpt.FloatArray,
+    enpt.FloatArray,
+    enpt.FloatArray,
+]:
+  """Returns a batch of 2 `(vertices, joints, rotations, translation)`."""
+  xnp = gnm.xnp
+  offsets = np.arange(2, dtype=np.float32)[:, None, None] * 0.1
+  vertices = (
+      np.broadcast_to(np.asarray(gnm.template_vertex_positions), (2, 5, 3))
+      + offsets
+  )
+  joints = (
+      np.broadcast_to(np.asarray(gnm.template_joint_positions), (2, 3, 3))
+      + offsets * 0.5
+  )
+  sample_rotations = np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32)
+  sample_translation = np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32)
+  rotations = np.stack(
+      [sample_rotations, -0.8 * sample_rotations + 0.3], axis=0
+  ).astype(np.float32)
+  translation = np.stack(
+      [sample_translation, np.array([-0.3, 0.2, 0.5], dtype=np.float32)],
+      axis=0,
+  )
+  return (
+      xnp.asarray(vertices, dtype=xnp.float32),
+      xnp.asarray(joints, dtype=xnp.float32),
+      xnp.asarray(rotations, dtype=xnp.float32),
+      xnp.asarray(translation, dtype=xnp.float32),
+  )
+
+
+def _max_abs_difference(first: npt.ArrayLike, second: npt.ArrayLike) -> float:
+  """Returns the largest absolute elementwise difference between two arrays."""
+  return float(np.max(np.abs(np.asarray(first) - np.asarray(second))))
+
+
+class DeformationRigTracingAndPosingTest(parameterized.TestCase):
+  """Posing, batching, tracing, and gradient tests for deformation rigs."""
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_helper_rig_with_twist_differs_from_collapsed_and_batches(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    collapsed = _make_bone_aligned_model(placeholder_class)
+    vertices, joints, rotations, translation = _batched_posing_inputs(gnm)
+
+    batched = gnm.vertex_positions_world(
+        vertices, joints, rotations, translation
+    )
+    collapsed_batched = collapsed.vertex_positions_world(
+        vertices, joints, rotations, translation
+    )
+    first_item = gnm.vertex_positions_world(
+        vertices[0], joints[0], rotations[0], translation[0]
+    )
+    second_item = gnm.vertex_positions_world(
+        vertices[1], joints[1], rotations[1], translation[1]
+    )
+    unbatched_stack = np.stack(
+        [np.asarray(first_item), np.asarray(second_item)]
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(batched), unbatched_stack, rtol=0.0, atol=1e-6
+    )
+    self.assertGreater(_max_abs_difference(batched, collapsed_batched), 1e-2)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_directly_assigned_rig_without_helpers_skins_with_rig_weights(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    replacement_weights = gnm.xnp.asarray(
+        _REPLACEMENT_WEIGHTS, dtype=gnm.xnp.float32
+    )
+    gnm.deformation_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, replacement_weights
+    )
+    expected_model = _make_bone_aligned_model(placeholder_class)
+    expected_model.skinning_weights = replacement_weights
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+
+    actual = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+    expected = expected_model.vertex_positions_world(
+        expected_model.template_vertex_positions,
+        expected_model.template_joint_positions,
+        rotations,
+        translation,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(actual), np.asarray(expected), rtol=0.0, atol=1e-6
+    )
+
+  @parameterized.named_parameters(
+      ('jax_eager', jnp.asarray, lambda pose: pose),
+      ('jax_jit', jnp.asarray, jax.jit),
+      ('tensorflow_eager', tf.constant, lambda pose: pose),
+      ('tensorflow_function', tf.constant, tf.function),
+  )
+  def test_numpy_model_with_helpers_poses_arrays_of_another_backend(
+      self,
+      to_backend: Callable[[npt.NDArray[np.float32]], object],
+      transform: Callable[[Callable[..., object]], Callable[..., object]],
+  ):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    numpy_inputs = (
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32),
+        np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32),
+    )
+    expected = gnm.vertex_positions_world(*numpy_inputs)
+
+    actual = transform(gnm.vertex_positions_world)(
+        *(to_backend(value) for value in numpy_inputs)
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(actual), expected, rtol=0.0, atol=1e-6
+    )
 
 
 if __name__ == '__main__':
