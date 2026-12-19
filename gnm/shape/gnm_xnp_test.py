@@ -3996,5 +3996,172 @@ class DeformationRigTracingAndPosingTest(parameterized.TestCase):
     self.assertGreater(float(translation_gradient.abs().sum()), 0.0)
 
 
+_PLACEHOLDER_TO_CONCRETE_BACKENDS: tuple[
+    tuple[str, _PlaceholderGNMClass, _ConcreteGNMClass], ...
+] = (
+    ('numpy', PlaceholderGNM, gnm_numpy.GNM),
+    ('jax', _PlaceholderJaxGNM, gnm_jax.GNM),
+    ('tensorflow', _PlaceholderTensorFlowGNM, gnm_tensorflow.GNM),
+    ('pytorch', _PlaceholderPyTorchGNM, gnm_pytorch.GNM),
+)
+
+
+def _from_gnm_backend_pairs() -> (
+    tuple[tuple[str, _PlaceholderGNMClass, _ConcreteGNMClass], ...]
+):
+  """Returns `(case_name, source_placeholder_class, target_concrete_class)`."""
+  pairs: list[tuple[str, _PlaceholderGNMClass, _ConcreteGNMClass]] = []
+  for source_name, source_class in _PLACEHOLDER_BACKENDS:
+    for target_name, target_class in _CONCRETE_BACKENDS:
+      pairs.append(
+          (f'{source_name}_to_{target_name}', source_class, target_class)
+      )
+  return tuple(pairs)
+
+
+def _assert_rigs_equal(
+    test_case: absltest.TestCase,
+    actual: gnm_deformation_rig.DeformationRig | None,
+    expected: gnm_deformation_rig.DeformationRig,
+    *,
+    expected_xnp: enp.NpModule,
+) -> None:
+  """Asserts two `DeformationRig` instances match in metadata, backend, data."""
+  if actual is None:
+    test_case.fail('Expected a DeformationRig, got None.')
+  test_case.assertIs(enp.get_np_module(actual.skinning_weights), expected_xnp)
+  test_case.assertEqual(actual.joint_names, expected.joint_names)
+  np.testing.assert_array_equal(
+      actual.control_joint_indices, expected.control_joint_indices
+  )
+  np.testing.assert_array_equal(
+      actual.twist_driver_indices, expected.twist_driver_indices
+  )
+  np.testing.assert_array_equal(
+      actual.twist_fractions, expected.twist_fractions
+  )
+  np.testing.assert_allclose(
+      np.asarray(actual.skinning_weights),
+      np.asarray(expected.skinning_weights),
+      rtol=0.0,
+      atol=1e-6,
+  )
+
+
+def _assert_data_dicts_equal(
+    test_case: absltest.TestCase,
+    actual: Mapping[str, object],
+    expected: Mapping[str, object],
+) -> None:
+  """Asserts two `to_numpy_data_dict()` mappings match across all keys."""
+  test_case.assertEqual(set(actual), set(expected))
+  for key, expected_value in expected.items():
+    actual_value = actual[key]
+    if isinstance(expected_value, gnm_deformation_rig.DeformationRig):
+      if not isinstance(actual_value, gnm_deformation_rig.DeformationRig):
+        test_case.fail(f'Expected a DeformationRig for {key!r}.')
+      _assert_rigs_equal(
+          test_case, actual_value, expected_value, expected_xnp=np
+      )
+    elif isinstance(expected_value, np.ndarray):
+      if not isinstance(actual_value, np.ndarray):
+        test_case.fail(f'Expected a NumPy array for {key!r}.')
+      if np.issubdtype(expected_value.dtype, np.floating):
+        np.testing.assert_allclose(
+            actual_value, expected_value, rtol=0.0, atol=1e-6
+        )
+      else:
+        np.testing.assert_array_equal(actual_value, expected_value)
+    else:
+      test_case.assertEqual(actual_value, expected_value)
+
+
+class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
+  """Serialization, collapse, and vertex-pruning tests for deformation rigs."""
+
+  @parameterized.named_parameters(*_from_gnm_backend_pairs())
+  def test_from_gnm_preserves_data_dict_without_helpers(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    source = _make_bone_aligned_model(source_class)
+    expected_dict = source.to_numpy_data_dict()
+
+    converted = target_class.from_gnm(source)
+
+    self.assertIsNone(converted.deformation_rig)
+    _assert_data_dicts_equal(
+        self, converted.to_numpy_data_dict(), expected_dict
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_TO_CONCRETE_BACKENDS)
+  def test_from_gnm_preserves_posing_of_directly_assigned_helperless_rig(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    source = _make_bone_aligned_model(source_class)
+    source.deformation_rig = gnm_deformation_rig.DeformationRig.identity(
+        source.joint_names,
+        source.xnp.asarray(_REPLACEMENT_WEIGHTS, dtype=source.xnp.float32),
+    )
+    rotations = source.xnp.asarray(_SAMPLE_ROTATIONS, dtype=source.xnp.float32)
+    translation = source.xnp.asarray(
+        _SAMPLE_TRANSLATION, dtype=source.xnp.float32
+    )
+
+    converted = target_class.from_gnm(source)
+
+    self.assertIsNone(converted.deformation_rig)
+    np.testing.assert_allclose(
+        np.asarray(converted(rotations=rotations, translation=translation)),
+        np.asarray(source(rotations=rotations, translation=translation)),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_from_gnm_backend_pairs())
+  def test_from_gnm_preserves_rig_and_posing_across_all_backend_pairs(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    source = _make_bone_aligned_model(source_class)
+    rig = _make_helper_rig(source)
+    source.set_deformation_rig(rig)
+
+    converted = target_class.from_gnm(source)
+
+    _assert_rigs_equal(
+        self, converted.deformation_rig, rig, expected_xnp=converted.xnp
+    )
+    _assert_data_dicts_equal(
+        self, converted.to_numpy_data_dict(), source.to_numpy_data_dict()
+    )
+    source_vertices = source(
+        rotations=source.xnp.asarray(
+            _SAMPLE_ROTATIONS, dtype=source.xnp.float32
+        ),
+        translation=source.xnp.asarray(
+            _SAMPLE_TRANSLATION, dtype=source.xnp.float32
+        ),
+    )
+    target_vertices = converted(
+        rotations=converted.xnp.asarray(
+            _SAMPLE_ROTATIONS, dtype=converted.xnp.float32
+        ),
+        translation=converted.xnp.asarray(
+            _SAMPLE_TRANSLATION, dtype=converted.xnp.float32
+        ),
+    )
+    np.testing.assert_allclose(
+        np.asarray(target_vertices),
+        np.asarray(source_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+
 if __name__ == '__main__':
   absltest.main()
