@@ -3334,6 +3334,20 @@ class WithoutHelperJointsTest(parameterized.TestCase):
     )
 
 
+def _make_rig_on_other_backend(
+    gnm: gnm_xnp.GNM,
+) -> gnm_deformation_rig.DeformationRig:
+  """Returns a helper rig whose weights live on a different backend."""
+  other_weights = (
+      jnp.asarray(_HELPER_WEIGHTS, dtype=jnp.float32)
+      if gnm.xnp is np
+      else np.array(_HELPER_WEIGHTS, dtype=np.float32)
+  )
+  return dataclasses.replace(
+      _make_helper_rig(gnm), skinning_weights=other_weights
+  )
+
+
 class PruneVerticesDeformationRigTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
@@ -3490,45 +3504,44 @@ class PruneVerticesDeformationRigTest(parameterized.TestCase):
     )
 
   @parameterized.named_parameters(
-      (
-          'mismatched_control_joints',
-          lambda rig: dataclasses.replace(
-              rig, joint_names=('root', 'wrong', 'arm', 'arm_twist')
-          ),
-          ValueError,
-          'control joints of deformation_rig must match',
-      ),
-      (
-          'wrong_weights_shape',
-          lambda rig: dataclasses.replace(
-              rig, skinning_weights=np.zeros((4, 4), dtype=np.float32)
-          ),
-          ValueError,
-          'must have shape',
-      ),
-      (
-          'mismatched_backend',
-          lambda rig: dataclasses.replace(
-              rig,
-              skinning_weights=_PlaceholderJaxGNM._get_np_module().asarray(  # pylint: disable=protected-access
-                  _HELPER_WEIGHTS, dtype=np.float32
+      *_backend_case_product((
+          (
+              'mismatched_control_joints',
+              lambda gnm: dataclasses.replace(
+                  _make_helper_rig(gnm),
+                  joint_names=('root', 'wrong', 'arm', 'arm_twist'),
               ),
+              ValueError,
+              'control joints of deformation_rig must match',
           ),
-          TypeError,
-          'same backend as the model',
-      ),
+          (
+              'wrong_weights_shape',
+              lambda gnm: dataclasses.replace(
+                  _make_helper_rig(gnm),
+                  skinning_weights=gnm.xnp.zeros((4, 4), dtype=gnm.xnp.float32),
+              ),
+              ValueError,
+              'skinning_weights must have shape',
+          ),
+          (
+              'mismatched_backend',
+              _make_rig_on_other_backend,
+              TypeError,
+              'same backend as the model',
+          ),
+      ))
   )
   def test_prune_vertices_invalid_rig_leaves_model_unchanged(
       self,
+      placeholder_class: _PlaceholderGNMClass,
       make_bad_rig: Callable[
-          [gnm_deformation_rig.DeformationRig],
-          gnm_deformation_rig.DeformationRig,
+          [gnm_xnp.GNM], gnm_deformation_rig.DeformationRig
       ],
       expected_exception: type[Exception],
       expected_regex: str,
   ):
-    gnm = _make_bone_aligned_model(PlaceholderGNM)
-    bad_rig = make_bad_rig(_make_helper_rig(gnm))
+    gnm = _make_bone_aligned_model(placeholder_class)
+    bad_rig = make_bad_rig(gnm)
     gnm.deformation_rig = bad_rig
     original_vertices = gnm.template_vertex_positions
     original_weights = gnm.skinning_weights
@@ -4040,6 +4053,27 @@ _PLACEHOLDER_TO_CONCRETE_BACKENDS: tuple[
     ('jax', _PlaceholderJaxGNM, gnm_jax.GNM),
     ('tensorflow', _PlaceholderTensorFlowGNM, gnm_tensorflow.GNM),
     ('pytorch', _PlaceholderPyTorchGNM, gnm_pytorch.GNM),
+)
+
+# Backends that reject out-of-bounds indices while slicing rig weights, before
+# mutating the mesh arrays. JAX does not raise on out-of-bounds gather, and
+# TensorFlow raises only later while pruning the mesh arrays.
+_OUT_OF_BOUNDS_PRUNE_BACKENDS: tuple[
+    tuple[
+        str,
+        _PlaceholderGNMClass,
+        type[Exception] | tuple[type[Exception], ...],
+        str,
+    ],
+    ...,
+] = (
+    ('numpy', PlaceholderGNM, IndexError, 'out of bounds'),
+    (
+        'pytorch',
+        _PlaceholderPyTorchGNM,
+        (RuntimeError, IndexError),
+        'out of (DATA bounds|range)',
+    ),
 )
 
 
@@ -4576,6 +4610,27 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
         rtol=0.0,
         atol=1e-6,
     )
+
+  @parameterized.named_parameters(*_OUT_OF_BOUNDS_PRUNE_BACKENDS)
+  def test_prune_vertices_out_of_bounds_leaves_state_unchanged(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      expected_exception: type[Exception] | tuple[type[Exception], ...],
+      expected_regex: str,
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    original_vertices = gnm.template_vertex_positions
+    original_weights = gnm.skinning_weights
+
+    with self.assertRaisesRegex(expected_exception, expected_regex):
+      gnm.prune_vertices(np.array([0, 99], dtype=np.int32))
+
+    self.assertEqual(gnm.num_vertices, 5)
+    self.assertIs(gnm.template_vertex_positions, original_vertices)
+    self.assertIs(gnm.skinning_weights, original_weights)
+    self.assertIs(gnm.deformation_rig, rig)
 
 
 if __name__ == '__main__':
