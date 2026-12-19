@@ -143,6 +143,38 @@ class KaggleLoaderTest(absltest.TestCase):
             force_download=False,
         )
 
+  def test_resolve_kaggle_cached_checkpoint_does_not_need_kagglehub(self):
+    kaggle_spec = catalog.KaggleSpec(
+        handle=_GMR_KAGGLE_HANDLE,
+        files=('checkpoint.tar.gz',),
+    )
+    kaggle_stage_dir = self.temp_dir / 'kaggle_stage'
+    kaggle_stage_dir.mkdir(parents=True, exist_ok=True)
+    (kaggle_stage_dir / 'checkpoint.tar.gz').write_bytes(
+        self.fake_saved_model_tar_bytes
+    )
+    mock_kaggle = mock.MagicMock()
+    mock_kaggle.model_download.return_value = str(kaggle_stage_dir)
+    target_dir = self.temp_dir / 'cache'
+    with mock.patch.dict(sys.modules, {'kagglehub': mock_kaggle}):
+      kaggle_loader.resolve_kaggle_checkpoint(
+          kaggle_spec,
+          catalog.ModelFormat.SAVED_MODEL,
+          target_dir,
+          force_download=False,
+      )
+
+    with mock.patch.dict(sys.modules, {'kagglehub': None}):
+      cached = kaggle_loader.resolve_kaggle_checkpoint(
+          kaggle_spec,
+          catalog.ModelFormat.SAVED_MODEL,
+          target_dir,
+          force_download=False,
+      )
+
+    self.assertEqual(cached, target_dir)
+    self.assertEqual((cached / 'saved_model.pb').read_bytes(), b'PB_BYTES')
+
   def test_resolve_kaggle_missing_raises_import_error(self):
     kaggle_spec = catalog.KaggleSpec(
         handle='google/glr-v4/tfLite/glr_head_large_v4_0',
