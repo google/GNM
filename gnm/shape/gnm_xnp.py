@@ -75,6 +75,19 @@ def _collapsed_weights_for_model(
   return collapsed
 
 
+def _to_index_array(
+    indices: enpt.IntArray,
+    reference_array: enpt.Array,
+) -> enpt.IntArray:
+  """Converts `indices` to int32 on `reference_array`'s backend and device."""
+  xnp = enp.get_np_module(reference_array)
+  if enp.lazy.is_torch_xnp(xnp):
+    if enp.lazy.is_torch(indices):
+      return indices.to(device=reference_array.device, dtype=xnp.int32)
+    return gnm_common.asarray_like(indices, reference_array, dtype=np.int32)
+  return xnp.asarray(indices, dtype=xnp.int32)
+
+
 @dataclasses.dataclass(frozen=False, kw_only=True, init=False)
 class GNM(gnm_base.GNMBase):
   """Backend-agnostic implementation of the GNM parametric model.
@@ -1222,17 +1235,46 @@ class GNM(gnm_base.GNMBase):
       self,
       keep_vertices: enpt.IntArray['V_pruned'],  # pyrefly: ignore[unknown-name]
   ) -> None:
-    """Prunes model vertices in-place.
+    """Prunes model vertices in-place, including `deformation_rig` when set.
 
     Faces that lose a vertex are removed together with their texture
     coordinates. Cached properties derived from the mesh are recomputed on next
     access. `mirror_indices` is left unchanged.
 
+    When `self.deformation_rig` is set, validates it against the model before
+    mutating any state, slices `deformation_rig.skinning_weights` along the
+    vertex axis while keeping all D deformation joints, and resynchronizes
+    `self.skinning_weights` from the pruned rig's collapsed weights. `self` is
+    left unchanged when validation fails or slicing the rig weights raises.
+    Errors raised afterwards while pruning the mesh arrays are not rolled back.
+
     Args:
       keep_vertices: Indices of the vertices to keep, (V_pruned,).
+
+    Raises:
+      ValueError: If `self.deformation_rig` is set and its control joint names
+        or `skinning_weights` shape do not match the model.
+      TypeError: If `self.deformation_rig` is set and its `skinning_weights`
+        is not an array on this model's backend.
     """
     xnp = self.xnp
     num_vertices = self.num_vertices
+    rig = self.deformation_rig
+    pruned_rig_state: (
+        tuple[gnm_deformation_rig.DeformationRig, enpt.FloatArray['J V']] | None
+    ) = None
+    if rig is not None:
+      self._validate_deformation_rig(rig)
+      # Match the backend and (on PyTorch) device of `rig.skinning_weights`.
+      keep_vertices = _to_index_array(keep_vertices, rig.skinning_weights)
+      pruned_rig_weights = gnm_common.take(
+          rig.skinning_weights,
+          keep_vertices,
+          axis=1,
+          xnp=xnp,
+      )
+      pruned_rig = dataclasses.replace(rig, skinning_weights=pruned_rig_weights)
+      pruned_rig_state = (pruned_rig, _collapsed_weights_for_model(pruned_rig))
     keep_vertices = xnp.asarray(keep_vertices, dtype=xnp.int32)
 
     self.template_vertex_positions = gnm_common.take(
@@ -1244,9 +1286,11 @@ class GNM(gnm_base.GNMBase):
     self.expression_basis = gnm_common.take(
         self.expression_basis, keep_vertices, axis=1, xnp=xnp
     )
-    self.skinning_weights = gnm_common.take(
-        self.skinning_weights, keep_vertices, axis=1, xnp=xnp
-    )
+    if pruned_rig_state is None:
+      # With a rig, `skinning_weights` is overwritten from `pruned_rig` below.
+      self.skinning_weights = gnm_common.take(
+          self.skinning_weights, keep_vertices, axis=1, xnp=xnp
+      )
     self.joint_regressor = gnm_common.take(
         self.joint_regressor, keep_vertices, axis=1, xnp=xnp
     )
@@ -1288,6 +1332,11 @@ class GNM(gnm_base.GNMBase):
       self.pose_correctives_regressor = xnp.reshape(
           pose_correctives, (-1, keep_vertices.shape[0] * 3)
       )
+
+    if pruned_rig_state is not None:
+      pruned_rig, collapsed_weights = pruned_rig_state
+      self.skinning_weights = collapsed_weights
+      self.deformation_rig = pruned_rig
 
     _clear_cached_properties(self)
 

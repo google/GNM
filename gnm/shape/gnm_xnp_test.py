@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import copy
 import dataclasses
 import enum
@@ -2639,6 +2639,214 @@ class WithoutHelperJointsTest(parameterized.TestCase):
     np.testing.assert_array_equal(
         np.asarray(gnm.skinning_weights), expected_weights
     )
+
+
+class PruneVerticesDeformationRigTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_slices_rig_weights_and_resynchronizes_collapsed(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+    keep_vertices = np.array([0, 2, 4], dtype=np.int32)
+
+    gnm.prune_vertices(keep_vertices)
+
+    self.assertEqual(gnm.num_vertices, 3)
+    self.assertIsNotNone(gnm.deformation_rig)
+    assert gnm.deformation_rig is not None
+    self.assertEqual(gnm.deformation_rig.joint_names, rig.joint_names)
+    np.testing.assert_array_equal(
+        gnm.deformation_rig.control_joint_indices, rig.control_joint_indices
+    )
+    np.testing.assert_array_equal(
+        gnm.deformation_rig.twist_driver_indices, rig.twist_driver_indices
+    )
+    np.testing.assert_array_equal(
+        gnm.deformation_rig.twist_fractions, rig.twist_fractions
+    )
+    self.assertIs(
+        enp.get_np_module(gnm.deformation_rig.skinning_weights), gnm.xnp
+    )
+    expected_rig_weights = np.array(_HELPER_WEIGHTS, dtype=np.float32)[
+        :, keep_vertices
+    ]
+    expected_collapsed = np.array(_CONTROL_WEIGHTS, dtype=np.float32)[
+        :, keep_vertices
+    ]
+    np.testing.assert_allclose(
+        np.asarray(gnm.deformation_rig.skinning_weights),
+        expected_rig_weights,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights),
+        expected_collapsed,
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_pruned_model_poses_like_gathered_full_model(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    full_gnm = _make_bone_aligned_model(placeholder_class)
+    full_gnm.set_deformation_rig(_make_helper_rig(full_gnm))
+    pruned_gnm = _make_bone_aligned_model(placeholder_class)
+    pruned_gnm.set_deformation_rig(_make_helper_rig(pruned_gnm))
+    keep_vertices = np.array([0, 2, 4], dtype=np.int32)
+    rotations = full_gnm.xnp.asarray(
+        _SAMPLE_ROTATIONS, dtype=full_gnm.xnp.float32
+    )
+    translation = full_gnm.xnp.asarray(
+        _SAMPLE_TRANSLATION, dtype=full_gnm.xnp.float32
+    )
+
+    full_vertices = full_gnm.vertex_positions_world(
+        full_gnm.template_vertex_positions,
+        full_gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+    pruned_gnm.prune_vertices(keep_vertices)
+    pruned_vertices = pruned_gnm.vertex_positions_world(
+        pruned_gnm.template_vertex_positions,
+        pruned_gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+    collapsed = pruned_gnm.without_helper_joints()
+    collapsed_vertices = collapsed.vertex_positions_world(
+        collapsed.template_vertex_positions,
+        collapsed.template_joint_positions,
+        rotations,
+        translation,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(pruned_vertices),
+        np.asarray(full_vertices)[keep_vertices],
+        rtol=0.0,
+        atol=1e-6,
+    )
+    self.assertFalse(
+        np.allclose(
+            np.asarray(pruned_vertices),
+            np.asarray(collapsed_vertices),
+            atol=1e-2,
+        )
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_without_rig_keeps_rig_none(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.prune_vertices(np.array([0, 2, 4], dtype=np.int32))
+
+    self.assertEqual(gnm.num_vertices, 3)
+    self.assertIsNone(gnm.deformation_rig)
+
+  @parameterized.named_parameters(
+      ('reversed_numpy_view', False),
+      ('int64_torch_tensor', True),
+  )
+  def test_prune_vertices_pytorch_converts_keep_indices(
+      self, use_torch_tensor: bool
+  ):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    expected_indices = [4, 2, 0]
+    expected_positions = np.asarray(gnm.template_vertex_positions)[
+        expected_indices
+    ].copy()
+    if use_torch_tensor:
+      keep_vertices = gnm.xnp.tensor(expected_indices, dtype=gnm.xnp.int64)
+    else:
+      keep_vertices = np.array([0, 2, 4], dtype=np.int32)[::-1]
+
+    gnm.prune_vertices(keep_vertices)
+
+    self.assertEqual(gnm.num_vertices, 3)
+    self.assertIsNotNone(gnm.deformation_rig)
+    assert gnm.deformation_rig is not None
+    self.assertIs(
+        enp.get_np_module(gnm.deformation_rig.skinning_weights), gnm.xnp
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm.template_vertex_positions),
+        expected_positions,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm.deformation_rig.skinning_weights),
+        np.array(_HELPER_WEIGHTS, dtype=np.float32)[:, expected_indices],
+        rtol=0.0,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm.skinning_weights),
+        np.array(_CONTROL_WEIGHTS, dtype=np.float32)[:, expected_indices],
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(
+      (
+          'mismatched_control_joints',
+          lambda rig: dataclasses.replace(
+              rig, joint_names=('root', 'wrong', 'arm', 'arm_twist')
+          ),
+          ValueError,
+          'control joints of deformation_rig must match',
+      ),
+      (
+          'wrong_weights_shape',
+          lambda rig: dataclasses.replace(
+              rig, skinning_weights=np.zeros((4, 4), dtype=np.float32)
+          ),
+          ValueError,
+          'must have shape',
+      ),
+      (
+          'mismatched_backend',
+          lambda rig: dataclasses.replace(
+              rig,
+              skinning_weights=_PlaceholderJaxGNM._get_np_module().asarray(  # pylint: disable=protected-access
+                  _HELPER_WEIGHTS, dtype=np.float32
+              ),
+          ),
+          TypeError,
+          'same backend as the model',
+      ),
+  )
+  def test_prune_vertices_invalid_rig_leaves_model_unchanged(
+      self,
+      make_bad_rig: Callable[
+          [gnm_deformation_rig.DeformationRig],
+          gnm_deformation_rig.DeformationRig,
+      ],
+      expected_exception: type[Exception],
+      expected_regex: str,
+  ):
+    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    bad_rig = make_bad_rig(_make_helper_rig(gnm))
+    gnm.deformation_rig = bad_rig
+    original_vertices = gnm.template_vertex_positions
+    original_weights = gnm.skinning_weights
+
+    with self.assertRaisesRegex(expected_exception, expected_regex):
+      gnm.prune_vertices(np.array([0, 2, 4], dtype=np.int32))
+
+    self.assertEqual(gnm.num_vertices, 5)
+    self.assertIs(gnm.template_vertex_positions, original_vertices)
+    self.assertIs(gnm.skinning_weights, original_weights)
+    self.assertIs(gnm.deformation_rig, bad_rig)
 
 
 if __name__ == '__main__':
