@@ -3383,6 +3383,140 @@ class DeformationRigTracingAndPosingTest(parameterized.TestCase):
         np.asarray(gradient[2]), finite_difference, rtol=0.0, atol=1e-3
     )
 
+  @parameterized.named_parameters(
+      ('graph', False),
+      ('xla', True),
+  )
+  def test_tf_function_set_deformation_rig_matches_expected_gradients(
+      self, jit_compile: bool
+  ):
+    gnm = _make_bone_aligned_model(_PlaceholderTensorFlowGNM)
+    static_rig = _make_helper_rig(gnm)
+    weights_variable = tf.Variable(_HELPER_WEIGHTS, dtype=tf.float32)
+
+    @tf.function(jit_compile=jit_compile)
+    def collapse_and_gradient():
+      with tf.GradientTape() as tape:
+        local_gnm = copy.copy(gnm)
+        local_gnm.set_deformation_rig(
+            dataclasses.replace(static_rig, skinning_weights=weights_variable)
+        )
+        collapsed = local_gnm.skinning_weights
+        loss = tf.reduce_sum(collapsed**2)
+      return collapsed, tape.gradient(loss, weights_variable)
+
+    with self.assertNoLogs(level='WARNING'):
+      collapsed, gradient = collapse_and_gradient()
+
+    np.testing.assert_allclose(
+        collapsed.numpy(), _CONTROL_WEIGHTS, rtol=0.0, atol=1e-6
+    )
+    self.assertIsNotNone(gradient)
+    self.assertEqual(tuple(gradient.shape), (4, 5))
+    self.assertTrue(np.all(np.isfinite(gradient.numpy())))
+    expected_gradient = (
+        2.0
+        * np.asarray(_CONTROL_WEIGHTS, dtype=np.float32)[
+            static_rig.control_joint_indices
+        ]
+    )
+    np.testing.assert_allclose(
+        gradient.numpy(), expected_gradient, rtol=0.0, atol=1e-6
+    )
+
+  @parameterized.named_parameters(
+      ('graph', False),
+      ('xla', True),
+  )
+  def test_tf_function_without_helpers_matches_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ):
+    gnm = _make_bone_aligned_model(_PlaceholderTensorFlowGNM)
+    rotations_variable = tf.Variable(_SAMPLE_ROTATIONS, dtype=tf.float32)
+    translation_variable = tf.Variable(_SAMPLE_TRANSLATION, dtype=tf.float32)
+    eager_vertices = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32),
+        tf.constant(_SAMPLE_TRANSLATION, dtype=tf.float32),
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def pose():
+      with tf.GradientTape() as tape:
+        vertices = gnm.vertex_positions_world(
+            gnm.template_vertex_positions,
+            gnm.template_joint_positions,
+            rotations_variable,
+            translation_variable,
+        )
+        loss = tf.reduce_sum(vertices**2)
+      return vertices, tape.gradient(loss, rotations_variable)
+
+    with self.assertNoLogs(level='WARNING'):
+      vertices, rotations_gradient = pose()
+
+    np.testing.assert_allclose(
+        vertices.numpy(), eager_vertices.numpy(), rtol=0.0, atol=1e-6
+    )
+    self.assertIsNotNone(rotations_gradient)
+    self.assertTrue(np.all(np.isfinite(rotations_gradient.numpy())))
+    self.assertGreater(float(np.abs(rotations_gradient.numpy()).sum()), 0.0)
+
+  @parameterized.named_parameters(
+      ('graph', False),
+      ('xla', True),
+  )
+  def test_tf_function_with_helpers_matches_eager_with_finite_gradients(
+      self, jit_compile: bool
+  ):
+    gnm = _make_bone_aligned_model(_PlaceholderTensorFlowGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    collapsed = _make_bone_aligned_model(_PlaceholderTensorFlowGNM)
+    rotations_variable = tf.Variable(_SAMPLE_ROTATIONS, dtype=tf.float32)
+    translation_variable = tf.Variable(_SAMPLE_TRANSLATION, dtype=tf.float32)
+    eager_vertices = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32),
+        tf.constant(_SAMPLE_TRANSLATION, dtype=tf.float32),
+    )
+    collapsed_vertices = collapsed.vertex_positions_world(
+        collapsed.template_vertex_positions,
+        collapsed.template_joint_positions,
+        tf.constant(_SAMPLE_ROTATIONS, dtype=tf.float32),
+        tf.constant(_SAMPLE_TRANSLATION, dtype=tf.float32),
+    )
+
+    @tf.function(jit_compile=jit_compile)
+    def pose_with_helpers():
+      with tf.GradientTape() as tape:
+        vertices = gnm.vertex_positions_world(
+            gnm.template_vertex_positions,
+            gnm.template_joint_positions,
+            rotations_variable,
+            translation_variable,
+        )
+        loss = tf.reduce_sum(vertices**2)
+      rotations_gradient, translation_gradient = tape.gradient(
+          loss, [rotations_variable, translation_variable]
+      )
+      return vertices, rotations_gradient, translation_gradient
+
+    with self.assertNoLogs(level='WARNING'):
+      vertices, rotations_gradient, translation_gradient = pose_with_helpers()
+
+    np.testing.assert_allclose(
+        vertices.numpy(), eager_vertices.numpy(), rtol=0.0, atol=1e-6
+    )
+    self.assertGreater(_max_abs_difference(vertices, collapsed_vertices), 1e-2)
+    self.assertIsNotNone(rotations_gradient)
+    self.assertIsNotNone(translation_gradient)
+    self.assertTrue(np.all(np.isfinite(rotations_gradient.numpy())))
+    self.assertTrue(np.all(np.isfinite(translation_gradient.numpy())))
+    self.assertGreater(float(np.abs(rotations_gradient.numpy()).sum()), 0.0)
+    self.assertGreater(float(np.abs(translation_gradient.numpy()).sum()), 0.0)
+
 
 if __name__ == '__main__':
   absltest.main()
