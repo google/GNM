@@ -75,6 +75,24 @@ class GNMDataSchemaTest(absltest.TestCase):
     self.assertEmpty(missing)
     self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
 
+  def test_get_missing_fields_ignores_missing_rotation_frame(self):
+    model_data = _create_sample_model_data()
+    del model_data['rotation_frame']
+
+    missing = gnm_data_schema.get_missing_fields(model_data)
+
+    self.assertEmpty(missing)
+    self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
+
+  def test_rotation_frame_in_attributes_and_enum_matches_strings(self):
+    self.assertIn('rotation_frame', gnm_data_schema.GNM_DATA_ATTRIBUTES)
+    self.assertEqual(
+        gnm_data_schema.JointRotationFrame.WORLD_ALIGNED, 'world_aligned'
+    )
+    self.assertEqual(
+        gnm_data_schema.JointRotationFrame.BONE_ALIGNED, 'bone_aligned'
+    )
+
   def test_is_model_data_valid_returns_true_for_valid_data(self):
     model_data = _create_sample_model_data()
 

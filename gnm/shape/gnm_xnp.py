@@ -21,7 +21,6 @@ import collections
 from collections.abc import Mapping, Sequence
 import copy
 import dataclasses
-import enum
 import functools
 from typing import Any, Self
 
@@ -43,16 +42,20 @@ enpt = gnm_typing.enpt
 _NONZERO_THRESHOLD = 1e-4
 _EPSILON = 1e-8
 
-# Temporary: first GNM major version whose joint rotations are bone-aligned,
-# used until `rotation_frame` is stored directly in model `.npz` files.
+# Temporary: first GNM major version whose joint rotations default to
+# bone-aligned when `rotation_frame` is omitted from model metadata.
 FIRST_BONE_ALIGNED_MAJOR_VERSION = 4
 
+JointRotationFrame = gnm_data_schema.JointRotationFrame
 
-class JointRotationFrame(enum.StrEnum):
-  """Coordinate frame in which GNM joint rotations are expressed."""
 
-  WORLD_ALIGNED = 'world_aligned'
-  BONE_ALIGNED = 'bone_aligned'
+def _default_rotation_frame_for_major_version(
+    major_version: gnm_specs.GNMMajorVersion,
+) -> JointRotationFrame:
+  """Returns the temporary default rotation frame for a major version."""
+  if int(major_version.value) >= FIRST_BONE_ALIGNED_MAJOR_VERSION:
+    return JointRotationFrame.BONE_ALIGNED
+  return JointRotationFrame.WORLD_ALIGNED
 
 
 def _collapsed_weights_for_model(
@@ -141,8 +144,9 @@ class GNM(gnm_base.GNMBase):
       to the identity matrix. Used to convert joint rotations when
       `rotation_frame` is `JointRotationFrame.BONE_ALIGNED`.
     rotation_frame: The `JointRotationFrame` in which posing methods interpret
-      input rotations: `BONE_ALIGNED` for GNM version >= v4 and `WORLD_ALIGNED`
-      otherwise.
+      input rotations. Stored explicitly on the model when provided in model
+      metadata; temporarily defaults to `BONE_ALIGNED` for GNM version >= v4 and
+      `WORLD_ALIGNED` otherwise when omitted.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
     deformation_rig: Optional `DeformationRig` describing the D skinning joints
@@ -188,6 +192,7 @@ class GNM(gnm_base.GNMBase):
   joint_regressor: enpt.FloatArray
   pose_correctives_regressor: enpt.FloatArray
   bone_aligned_template_joint_orientations: enpt.FloatArray
+  rotation_frame: JointRotationFrame
   vertex_groups: enpt.FloatArray
   vertex_group_names: Sequence[str]
   deformation_rig: gnm_deformation_rig.DeformationRig | None
@@ -256,6 +261,16 @@ class GNM(gnm_base.GNMBase):
     def as_original(val):
       return val
 
+    def as_rotation_frame(value: object) -> JointRotationFrame:
+      if value is None:
+        return JointRotationFrame.WORLD_ALIGNED
+      if isinstance(value, str):
+        return JointRotationFrame(value)
+      raise TypeError(
+          'rotation_frame must be a JointRotationFrame, str, or None, got'
+          f' {type(value).__name__}.'
+      )
+
     def as_deformation_rig(value):
       if value is not None and not isinstance(
           value, gnm_deformation_rig.DeformationRig
@@ -288,6 +303,7 @@ class GNM(gnm_base.GNMBase):
         'joint_regressor': as_float_array,
         'pose_correctives_regressor': as_float_array,
         'bone_aligned_template_joint_orientations': as_float_array,
+        'rotation_frame': as_rotation_frame,
         'vertex_groups': as_float_array,
         'vertex_group_names': as_original,
         'deformation_rig': as_deformation_rig,
@@ -307,6 +323,7 @@ class GNM(gnm_base.GNMBase):
     """Creates a GNM instance from a model data dictionary."""
     if not gnm_data_schema.is_model_data_valid(model_data):
       raise ValueError('Validation failed for GNM model data.')
+    rotation_frame_omitted = model_data.get('rotation_frame') is None
     init_kwargs = cls._prepare_init_kwargs(model_data)
     rig = init_kwargs['deformation_rig']
     init_kwargs['deformation_rig'] = None
@@ -315,6 +332,14 @@ class GNM(gnm_base.GNMBase):
     # pylint: enable=no-value-for-parameter
     for k, v in init_kwargs.items():
       object.__setattr__(instance, k, v)
+    if rotation_frame_omitted:
+      # Temporary: honor `instance.major_version` (including test patches) until
+      # omitted `rotation_frame` defaults unconditionally to `WORLD_ALIGNED`.
+      object.__setattr__(
+          instance,
+          'rotation_frame',
+          _default_rotation_frame_for_major_version(instance.major_version),
+      )
     instance.__post_init__()
     if rig is not None:
       instance.set_deformation_rig(rig.to_xnp(cls._get_np_module()))
@@ -407,6 +432,9 @@ class GNM(gnm_base.GNMBase):
 
     All values are copies, so modifying the returned dict (or a GNM created from
     it with `from_gnm()`) never affects this instance, and vice versa.
+    `'rotation_frame'` is always emitted as a `JointRotationFrame` (matching
+    `'version'` and `'variant'`), which is a `StrEnum` and serializes without
+    pickling in `np.savez`.
 
     When `self.deformation_rig` is set, `'skinning_weights'` holds the
     collapsed (J, V) weights computed from the rig; when it has helper joints,
@@ -728,18 +756,6 @@ class GNM(gnm_base.GNMBase):
   def expression_dim(self) -> int:
     """The dimensionality of the linear expression basis E."""
     return self.expression_basis.shape[0]
-
-  @property
-  def rotation_frame(self) -> JointRotationFrame:
-    """Coordinate frame in which posing methods interpret input rotations.
-
-    Models of GNM major version >= `FIRST_BONE_ALIGNED_MAJOR_VERSION` (v4)
-    use `JointRotationFrame.BONE_ALIGNED`; earlier major versions use
-    `JointRotationFrame.WORLD_ALIGNED`.
-    """
-    if int(self.major_version.value) >= FIRST_BONE_ALIGNED_MAJOR_VERSION:
-      return JointRotationFrame.BONE_ALIGNED
-    return JointRotationFrame.WORLD_ALIGNED
 
   @functools.cached_property
   def edge_list(self) -> npt.NDArray[np.integer]:

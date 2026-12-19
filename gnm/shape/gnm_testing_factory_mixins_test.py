@@ -56,6 +56,7 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
     )
     self.assertEqual(gnm.model_data['version'], expected_version)
     self.assertEqual(gnm.model_data['variant'], gnm_specs.GNMVariant.HEAD)
+    self.assertIsNone(gnm.model_data['rotation_frame'])
 
   def test_from_placeholder_uses_explicit_major_version(self):
     for major_version_str in gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS:
@@ -78,12 +79,17 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
         major_version=major_version,
         identity_names=['custom_id'],
         template_vertex_positions=custom_vertices,
+        rotation_frame=gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
     )
     self.assertEqual(gnm.model_data['variant'], gnm_specs.GNMVariant.HEAD)
     self.assertEqual(gnm.model_data['identity_names'], ['custom_id'])
     np.testing.assert_array_equal(
         gnm.model_data['template_vertex_positions'],
         custom_vertices,
+    )
+    self.assertIs(
+        gnm.model_data['rotation_frame'],
+        gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
     )
     self.assertEqual(gnm.model_data['joint_names'], ['joint1'])
 

@@ -15,7 +15,16 @@
 """GNM data schema."""
 
 from collections.abc import Mapping, MutableMapping
+import enum
 from typing import Any
+
+
+class JointRotationFrame(enum.StrEnum):
+  """Coordinate frame in which GNM joint rotations are expressed."""
+
+  WORLD_ALIGNED = 'world_aligned'
+  BONE_ALIGNED = 'bone_aligned'
+
 
 GNM_DATA_ATTRIBUTES = [
     'version',
@@ -39,6 +48,7 @@ GNM_DATA_ATTRIBUTES = [
     'joint_regressor',
     'pose_correctives_regressor',
     'bone_aligned_template_joint_orientations',
+    'rotation_frame',
     'vertex_groups',
     'vertex_group_names',
     'deformation_rig',
@@ -72,6 +82,7 @@ def get_missing_fields(model_data: Mapping[str, Any]) -> list[str]:
   """Returns a list of required fields missing from the GNM model data."""
   expected_fields = set(GNM_DATA_ATTRIBUTES)
   expected_fields.discard('deformation_rig')
+  expected_fields.discard('rotation_frame')
   return [f for f in expected_fields if f not in model_data]
 
 

@@ -80,6 +80,7 @@ class GNMTestingFactoryMethodsMixin:
         'bone_aligned_template_joint_orientations': np.zeros(
             (1, 3, 3), dtype=np.float32
         ),
+        'rotation_frame': None,
         'vertex_groups': np.zeros((1, 1), dtype=np.float32),
         'vertex_group_names': ['group1'],
         'deformation_rig': None,

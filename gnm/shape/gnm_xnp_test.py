@@ -16,13 +16,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import copy
 import dataclasses
 import enum
 import itertools
 import types
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest import mock
 
 from absl.testing import absltest
@@ -55,6 +55,9 @@ enpt = gnm_typing.enpt
 _TEST_MAJOR_VERSION = gnm_numpy.GNMMajorVersion(
     gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
 )
+_PLAIN_TEST_VERSION = gnm_data_loader.major_to_newest_full_version(
+    _TEST_MAJOR_VERSION
+).value
 
 
 class PlaceholderGNM(
@@ -85,20 +88,28 @@ class _PlaceholderPyTorchGNM(
   """PyTorch GNM subclass with testing factory methods."""
 
 
-class _BoneAlignedMixin:
-  """Mixin that enables bone-aligned joint rotations on a placeholder GNM."""
+class _BoneAlignedMixin(
+    gnm_testing_factory_mixins.GNMTestingFactoryMethodsMixin
+):
+  """Mixin defaulting placeholder GNM instances to bone-aligned rotations."""
 
-  @property
-  def rotation_frame(self) -> gnm_xnp.JointRotationFrame:
-    return gnm_xnp.JointRotationFrame.BONE_ALIGNED
+  @classmethod
+  def from_placeholder(cls, *args: Any, **kwargs: Any) -> Self:
+    kwargs.setdefault('rotation_frame', gnm_xnp.JointRotationFrame.BONE_ALIGNED)
+    return super().from_placeholder(*args, **kwargs)
 
 
-class _WorldAlignedMixin:
-  """Mixin that keeps a placeholder GNM on world-aligned joint rotations."""
+class _WorldAlignedMixin(
+    gnm_testing_factory_mixins.GNMTestingFactoryMethodsMixin
+):
+  """Mixin defaulting placeholder GNM instances to world-aligned rotations."""
 
-  @property
-  def rotation_frame(self) -> gnm_xnp.JointRotationFrame:
-    return gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+  @classmethod
+  def from_placeholder(cls, *args: Any, **kwargs: Any) -> Self:
+    kwargs.setdefault(
+        'rotation_frame', gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
+    return super().from_placeholder(*args, **kwargs)
 
 
 class _BoneAlignedNumPyGNM(_BoneAlignedMixin, PlaceholderGNM):
@@ -733,6 +744,7 @@ def _make_bone_aligned_model(
     orientations: npt.NDArray[np.float32] | None = None,
     *,
     with_orientations: bool = True,
+    **kwargs: Any,
 ) -> gnm_xnp.GNM:
   """Builds a 3-joint, 5-vertex placeholder GNM with non-trivial geometry."""
   generator = np.random.default_rng(seed=7)
@@ -786,6 +798,7 @@ def _make_bone_aligned_model(
       ).astype(np.float32),
       bone_aligned_template_joint_orientations=resolved_orientations,
       vertex_groups=np.ones((1, 5), dtype=np.float32),
+      **kwargs,
   )
 
 
@@ -815,20 +828,23 @@ class BoneAlignedRotationsTest(parameterized.TestCase):
       self, offset: int, expected: gnm_xnp.JointRotationFrame
   ):
     major_version = gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION + offset
-    gnm = PlaceholderGNM.from_placeholder()
     with mock.patch.object(
         PlaceholderGNM,
         'major_version',
         new_callable=mock.PropertyMock,
         return_value=_FakeMajorVersion(str(major_version)),
     ):
+      gnm = PlaceholderGNM.from_placeholder(major_version=_TEST_MAJOR_VERSION)
       self.assertIs(gnm.rotation_frame, expected)
+    # Stored as a field at construction time rather than recomputed lazily.
+    self.assertIs(gnm.rotation_frame, expected)
 
   def test_first_bone_aligned_major_version_matches_documented_threshold(self):
     # The docstrings state the threshold as `GNM version >= v4`.
     self.assertEqual(4, gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION)
 
   @parameterized.named_parameters(
+      ('gnm_xnp', gnm_xnp),
       ('numpy', gnm_numpy),
       ('jax', gnm_jax),
       ('tensorflow', gnm_tensorflow),
@@ -838,7 +854,7 @@ class BoneAlignedRotationsTest(parameterized.TestCase):
       self, backend_module: types.ModuleType
   ):
     self.assertIs(
-        backend_module.JointRotationFrame, gnm_xnp.JointRotationFrame
+        backend_module.JointRotationFrame, gnm_data_schema.JointRotationFrame
     )
 
   def test_joint_rotation_frame_members_equal_their_string_values(self):
@@ -1564,6 +1580,367 @@ class BoneAlignedRotationsTest(parameterized.TestCase):
     np.testing.assert_allclose(
         bone_transforms.numpy()[..., :3, :3], expected_rotations, atol=1e-5
     )
+
+
+class RotationFrameFieldTest(parameterized.TestCase):
+
+  def test_rotation_frame_is_dataclass_field_not_property(self):
+    field_names = {field.name for field in dataclasses.fields(gnm_xnp.GNM)}
+    self.assertIn('rotation_frame', field_names)
+    self.assertNotIsInstance(
+        getattr(gnm_xnp.GNM, 'rotation_frame', None), property
+    )
+
+  @parameterized.named_parameters(
+      (
+          'world_aligned_enum',
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+      ),
+      (
+          'bone_aligned_enum',
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+      (
+          'world_aligned_str',
+          'world_aligned',
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+      ),
+      (
+          'bone_aligned_str',
+          'bone_aligned',
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+      (
+          'numpy_str_scalar',
+          np.str_('bone_aligned'),
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_from_model_data_and_prepare_init_kwargs_accept_valid_values(
+      self,
+      raw_value: str,
+      expected: gnm_xnp.JointRotationFrame,
+  ):
+    gnm = PlaceholderGNM.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION, rotation_frame=raw_value
+    )
+    # pylint: disable-next=protected-access
+    init_kwargs = PlaceholderGNM._prepare_init_kwargs(
+        {'rotation_frame': raw_value}
+    )
+    self.assertIs(gnm.rotation_frame, expected)
+    self.assertIs(init_kwargs['rotation_frame'], expected)
+
+  @parameterized.product(
+      version_tag=gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS,
+      include_none=(False, True),
+  )
+  def test_prepare_init_kwargs_defaults_maintained_versions_to_world(
+      self, version_tag: str, include_none: bool
+  ):
+    major_version = gnm_specs.GNMMajorVersion(version_tag.removeprefix('v'))
+    full_version = gnm_data_loader.major_to_newest_full_version(major_version)
+    model_data: dict[str, object] = {'version': full_version}
+    if include_none:
+      model_data['rotation_frame'] = None
+    # pylint: disable-next=protected-access
+    init_kwargs = PlaceholderGNM._prepare_init_kwargs(model_data)
+    self.assertIs(
+        init_kwargs['rotation_frame'],
+        gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+    )
+
+  @parameterized.named_parameters(
+      ('missing_version_omitted_key', {}),
+      ('missing_version_none', {'rotation_frame': None}),
+      ('plain_string_version_omitted_key', {'version': _PLAIN_TEST_VERSION}),
+      (
+          'plain_string_version_none',
+          {'version': _PLAIN_TEST_VERSION, 'rotation_frame': None},
+      ),
+  )
+  def test_prepare_init_kwargs_defaults_missing_or_string_version_to_world(
+      self, model_data: Mapping[str, object]
+  ):
+    # pylint: disable-next=protected-access
+    init_kwargs = PlaceholderGNM._prepare_init_kwargs(model_data)
+    self.assertIs(
+        init_kwargs['rotation_frame'],
+        gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+    )
+
+  @parameterized.product(
+      version_tag=gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS,
+      rotation_frame=(
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_prepare_init_kwargs_explicit_frame_overrides_version_default(
+      self,
+      version_tag: str,
+      rotation_frame: gnm_xnp.JointRotationFrame,
+  ):
+    major_version = gnm_specs.GNMMajorVersion(version_tag.removeprefix('v'))
+    full_version = gnm_data_loader.major_to_newest_full_version(major_version)
+    # pylint: disable-next=protected-access
+    init_kwargs = PlaceholderGNM._prepare_init_kwargs(
+        {'version': full_version, 'rotation_frame': rotation_frame.value}
+    )
+    self.assertIs(init_kwargs['rotation_frame'], rotation_frame)
+
+  def test_from_model_data_omitted_key_matches_none_fallback(self):
+    model_data = PlaceholderGNM.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION
+    ).to_numpy_data_dict()
+    del model_data['rotation_frame']
+    with mock.patch.object(
+        PlaceholderGNM,
+        'major_version',
+        new_callable=mock.PropertyMock,
+        return_value=_FakeMajorVersion(
+            str(gnm_xnp.FIRST_BONE_ALIGNED_MAJOR_VERSION)
+        ),
+    ):
+      from_omitted = PlaceholderGNM._from_model_data(model_data)  # pylint: disable=protected-access
+      from_none = PlaceholderGNM.from_placeholder(
+          major_version=_TEST_MAJOR_VERSION, rotation_frame=None
+      )
+      explicit_world = PlaceholderGNM.from_placeholder(
+          major_version=_TEST_MAJOR_VERSION,
+          rotation_frame=gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+      )
+    self.assertIs(
+        from_omitted.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
+    )
+    self.assertIs(
+        from_none.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
+    )
+    self.assertIs(
+        explicit_world.rotation_frame, gnm_xnp.JointRotationFrame.WORLD_ALIGNED
+    )
+
+  @parameterized.named_parameters(
+      ('unknown_string', 'unknown'),
+      ('uppercase_string', 'BONE_ALIGNED'),
+      ('empty_string', ''),
+  )
+  def test_rejects_invalid_rotation_frame_string(self, invalid_value: str):
+    with self.assertRaisesRegex(ValueError, 'JointRotationFrame'):
+      PlaceholderGNM.from_placeholder(
+          major_version=_TEST_MAJOR_VERSION, rotation_frame=invalid_value
+      )
+    with self.assertRaisesRegex(ValueError, 'JointRotationFrame'):
+      PlaceholderGNM._prepare_init_kwargs({'rotation_frame': invalid_value})  # pylint: disable=protected-access
+
+  @parameterized.named_parameters(
+      ('int', 1),
+      ('bool_true', True),
+      ('bool_false', False),
+      ('bytes', b'world_aligned'),
+      ('ndarray', np.array('world_aligned')),
+  )
+  def test_rejects_non_string_rotation_frame(self, invalid_value: object):
+    with self.assertRaisesRegex(
+        TypeError, 'rotation_frame must be a JointRotationFrame, str, or None'
+    ):
+      PlaceholderGNM.from_placeholder(
+          major_version=_TEST_MAJOR_VERSION, rotation_frame=invalid_value
+      )
+    with self.assertRaisesRegex(
+        TypeError, 'rotation_frame must be a JointRotationFrame, str, or None'
+    ):
+      PlaceholderGNM._prepare_init_kwargs({'rotation_frame': invalid_value})  # pylint: disable=protected-access
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_bone_aligned_allows_none_orientations_and_matches_world(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm_bone = _make_bone_aligned_model(
+        placeholder_class,
+        orientations=None,
+        with_orientations=False,
+        rotation_frame=gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+    )
+    gnm_world = _make_bone_aligned_model(
+        placeholder_class,
+        orientations=None,
+        with_orientations=False,
+        rotation_frame=gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+    )
+    self.assertIs(
+        gnm_bone.rotation_frame, gnm_xnp.JointRotationFrame.BONE_ALIGNED
+    )
+    self.assertIsNone(gnm_bone.bone_aligned_template_joint_orientations)
+
+    xnp = gnm_bone.xnp
+    identity = xnp.asarray([0.3], dtype=xnp.float32)
+    expression = xnp.asarray([-0.2], dtype=xnp.float32)
+    rotations = xnp.asarray(_SAMPLE_ROTATIONS, dtype=xnp.float32)
+    translation = xnp.asarray(_SAMPLE_TRANSLATION, dtype=xnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(gnm_bone(identity, expression, rotations, translation)),
+        np.asarray(gnm_world(identity, expression, rotations, translation)),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(gnm_bone.compute_pose_correctives(rotations)),
+        np.asarray(gnm_world.compute_pose_correctives(rotations)),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(
+            gnm_bone.vertex_positions_world(
+                gnm_bone.template_vertex_positions,
+                gnm_bone.template_joint_positions,
+                rotations,
+                translation,
+            )
+        ),
+        np.asarray(
+            gnm_world.vertex_positions_world(
+                gnm_world.template_vertex_positions,
+                gnm_world.template_joint_positions,
+                rotations,
+                translation,
+            )
+        ),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(
+            gnm_bone.joint_transforms_world(
+                gnm_bone.template_joint_positions, rotations, translation
+            )
+        ),
+        np.asarray(
+            gnm_world.joint_transforms_world(
+                gnm_world.template_joint_positions, rotations, translation
+            )
+        ),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(
+            gnm_bone.get_posed_joint_transforms(
+                identity, rotations, translation
+            )
+        ),
+        np.asarray(
+            gnm_world.get_posed_joint_transforms(
+                identity, rotations, translation
+            )
+        ),
+        atol=1e-6,
+    )
+
+  @parameterized.product(
+      backend=_PLACEHOLDER_BACKENDS,
+      rotation_frame=(
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_to_numpy_data_dict_and_savez_round_trip_without_pickle(
+      self,
+      backend: tuple[str, _PlaceholderGNMClass],
+      rotation_frame: gnm_xnp.JointRotationFrame,
+  ):
+    _, placeholder_class = backend
+    gnm = placeholder_class.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION, rotation_frame=rotation_frame
+    )
+
+    data_dict = gnm.to_numpy_data_dict()
+    self.assertIn('rotation_frame', data_dict)
+    self.assertIs(data_dict['rotation_frame'], rotation_frame)
+    self.assertIsInstance(data_dict['rotation_frame'], str)
+
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'rotation_frame.npz'
+    )
+    np.savez(output_path, **data_dict)
+    with np.load(output_path, allow_pickle=False) as raw_archive:
+      self.assertEqual(str(raw_archive['rotation_frame']), rotation_frame.value)
+      self.assertNotEqual(raw_archive['rotation_frame'].dtype, np.dtype('O'))
+
+    with self.assertNoLogs(level='WARNING'):
+      reloaded = placeholder_class.from_custom_file(output_path)
+    self.assertIs(reloaded.rotation_frame, rotation_frame)
+
+  @parameterized.product(
+      backend_pair=(
+          ('numpy_to_jax', PlaceholderGNM, gnm_jax.GNM),
+          ('jax_to_tensorflow', _PlaceholderJaxGNM, gnm_tensorflow.GNM),
+          ('tensorflow_to_pytorch', _PlaceholderTensorFlowGNM, gnm_pytorch.GNM),
+          ('pytorch_to_numpy', _PlaceholderPyTorchGNM, gnm_numpy.GNM),
+      ),
+      rotation_frame=(
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_from_gnm_preserves_rotation_frame_across_backends(
+      self,
+      backend_pair: tuple[str, _PlaceholderGNMClass, _ConcreteGNMClass],
+      rotation_frame: gnm_xnp.JointRotationFrame,
+  ):
+    _, source_class, target_class = backend_pair
+    source = source_class.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION, rotation_frame=rotation_frame
+    )
+
+    converted = target_class.from_gnm(source)
+
+    self.assertIs(converted.rotation_frame, rotation_frame)
+
+  @parameterized.product(
+      backend=_PLACEHOLDER_BACKENDS,
+      rotation_frame=(
+          gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+          gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_copy_and_topology_operations_preserve_rotation_frame(
+      self,
+      backend: tuple[str, _PlaceholderGNMClass],
+      rotation_frame: gnm_xnp.JointRotationFrame,
+  ):
+    _, placeholder_class = backend
+    gnm = _make_bone_aligned_model(
+        placeholder_class, rotation_frame=rotation_frame
+    )
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+
+    copied = copy.deepcopy(gnm)
+    without_helpers = gnm.without_helper_joints()
+    gnm.prune_vertices(np.array([0, 1, 2, 3], dtype=np.int32))
+
+    self.assertIs(copied.rotation_frame, rotation_frame)
+    self.assertIs(without_helpers.rotation_frame, rotation_frame)
+    self.assertIs(gnm.rotation_frame, rotation_frame)
+
+  @parameterized.parameters(
+      gnm_xnp.JointRotationFrame.WORLD_ALIGNED,
+      gnm_xnp.JointRotationFrame.BONE_ALIGNED,
+  )
+  def test_pytorch_rotation_frame_excluded_from_buffers_and_state_dict(
+      self, rotation_frame: gnm_xnp.JointRotationFrame
+  ):
+    gnm = _PlaceholderPyTorchGNM.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION, rotation_frame=rotation_frame
+    )
+
+    buffers = dict(gnm.named_buffers(recurse=False))
+    self.assertIn('template_vertex_positions', buffers)
+    self.assertNotIn('rotation_frame', buffers)
+    self.assertNotIn('rotation_frame', gnm.state_dict())
+    self.assertNotIn(
+        'rotation_frame', dict(gnm.named_parameters(recurse=False))
+    )
+    self.assertIs(gnm.double().rotation_frame, rotation_frame)
 
 
 _CONTROL_WEIGHTS = (

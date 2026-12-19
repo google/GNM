@@ -28,6 +28,7 @@ from absl.testing import absltest
 from absl.testing import parameterized
 from etils import epath
 from gnm.shape import gnm_data_loader
+from gnm.shape import gnm_data_schema
 from gnm.shape import gnm_deformation_rig
 from gnm.shape.data.versions import gnm_specs
 from gnm.shape.data.versions import gnm_test_catalog
@@ -154,6 +155,67 @@ class GNMCustomFileLoadingTest(parameterized.TestCase):
     local_path = self._write_model(version='99.0')
 
     with self.assertRaisesRegex(ValueError, 'Unknown GNM version: 99.0'):
+      gnm_data_loader.load_model_from_custom_file(local_path)
+
+  @parameterized.named_parameters(
+      (
+          'world_aligned_str',
+          'world_aligned',
+          gnm_data_schema.JointRotationFrame.WORLD_ALIGNED,
+      ),
+      (
+          'bone_aligned_str',
+          'bone_aligned',
+          gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
+      ),
+      (
+          'numpy_str_scalar',
+          np.str_('bone_aligned'),
+          gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
+      ),
+      (
+          'enum_member',
+          gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
+          gnm_data_schema.JointRotationFrame.BONE_ALIGNED,
+      ),
+  )
+  def test_load_model_from_custom_file_parses_rotation_frame(
+      self,
+      raw_value: str,
+      expected: gnm_data_schema.JointRotationFrame,
+  ):
+    local_path = self._write_model(
+        name='with_rotation_frame.npz', rotation_frame=raw_value
+    )
+
+    data = gnm_data_loader.load_model_from_custom_file(local_path)
+
+    self.assertIs(data['rotation_frame'], expected)
+
+  def test_load_model_from_custom_file_omits_rotation_frame_when_absent(self):
+    local_path = self._write_model(name='without_rotation_frame.npz')
+
+    data = gnm_data_loader.load_model_from_custom_file(local_path)
+
+    self.assertNotIn('rotation_frame', data)
+
+  @parameterized.named_parameters(
+      ('unknown_string', 'unknown'),
+      ('uppercase_string', 'BONE_ALIGNED'),
+      ('empty_string', ''),
+      ('one_dimensional_array', np.array(['bone_aligned'])),
+      ('bytes_scalar', np.array(b'bone_aligned')),
+      ('integer_scalar', np.array(1)),
+  )
+  def test_load_model_from_custom_file_rejects_invalid_rotation_frame(
+      self,
+      invalid_value: object,
+  ):
+    local_path = self._write_model(
+        name='invalid_rotation_frame.npz', rotation_frame=invalid_value
+    )
+
+    with self.assertRaisesRegex(ValueError, 'Unknown GNM rotation_frame'):
       gnm_data_loader.load_model_from_custom_file(local_path)
 
   def test_load_model_from_custom_file_folds_deformation_rig_keys(self):
