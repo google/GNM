@@ -3194,7 +3194,10 @@ class DeformationRigFileLoadingTest(parameterized.TestCase):
 
     self.assertIsNone(loaded.deformation_rig)
 
-  def test_from_custom_file_partial_rig_keys_raises_key_error(self):
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_partial_rig_keys_raises_key_error(
+      self, gnm_class: _ConcreteGNMClass
+  ):
     source = _make_bone_aligned_model(PlaceholderGNM)
     source.set_deformation_rig(_make_helper_rig(source))
     data_dict = source.to_numpy_data_dict()
@@ -3206,10 +3209,16 @@ class DeformationRigFileLoadingTest(parameterized.TestCase):
     )
     _save_model_dict_to_npz(output_path, data_dict | flat_rig)
 
-    with self.assertRaisesRegex(KeyError, 'Missing deformation rig keys'):
-      gnm_numpy.GNM.from_custom_file(output_path)
+    with self.assertRaisesRegex(
+        KeyError,
+        'Missing deformation rig keys: deformation_rig/twist_fractions',
+    ):
+      gnm_class.from_custom_file(output_path)
 
-  def test_from_custom_file_unknown_rig_key_raises_value_error(self):
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_unknown_rig_key_raises_value_error(
+      self, gnm_class: _ConcreteGNMClass
+  ):
     source = _make_bone_aligned_model(PlaceholderGNM)
     source.set_deformation_rig(_make_helper_rig(source))
     data_dict = source.to_numpy_data_dict()
@@ -3221,8 +3230,11 @@ class DeformationRigFileLoadingTest(parameterized.TestCase):
     )
     _save_model_dict_to_npz(output_path, data_dict | flat_rig)
 
-    with self.assertRaisesRegex(ValueError, 'Unknown deformation rig keys'):
-      gnm_numpy.GNM.from_custom_file(output_path)
+    with self.assertRaisesRegex(
+        ValueError,
+        'Unknown deformation rig keys: deformation_rig/extra_key',
+    ):
+      gnm_class.from_custom_file(output_path)
 
 
 class WithoutHelperJointsTest(parameterized.TestCase):
@@ -4044,6 +4056,19 @@ def _from_gnm_backend_pairs() -> (
   return tuple(pairs)
 
 
+def _case_product_for_backends(
+    backends: Sequence[tuple[str, object]],
+    cases: Sequence[tuple[object, ...]],
+) -> tuple[tuple[object, ...], ...]:
+  """Cross-products `backends` with named test cases."""
+  return tuple(
+      (f'{backend_name}_{case[0]}', backend_class, *case[1:])
+      for (backend_name, backend_class), case in itertools.product(
+          backends, cases
+      )
+  )
+
+
 def _assert_rigs_equal(
     test_case: absltest.TestCase,
     actual: gnm_deformation_rig.DeformationRig | None,
@@ -4186,6 +4211,85 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
         rtol=0.0,
         atol=1e-6,
     )
+
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_file_with_rig_and_unknown_key_warns_only_about_unknown_key(
+      self, gnm_class: _ConcreteGNMClass
+  ):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    rig = _make_helper_rig(source)
+    source.set_deformation_rig(rig)
+    output_path = epath.Path(self.create_tempdir().full_path) / 'extra_key.npz'
+    _save_model_dict_to_npz(
+        output_path,
+        source.to_numpy_data_dict()
+        | {'unrelated_extra': np.zeros((1,), dtype=np.float32)},
+    )
+
+    with self.assertLogs(level='WARNING') as logs:
+      reloaded = gnm_class.from_custom_file(output_path)
+
+    joined_warnings = '\n'.join(logs.output)
+    self.assertIn('unrelated_extra', joined_warnings)
+    self.assertNotIn('deformation_rig', joined_warnings)
+    _assert_rigs_equal(
+        self, reloaded.deformation_rig, rig, expected_xnp=reloaded.xnp
+    )
+
+  @parameterized.named_parameters(
+      *_case_product_for_backends(
+          _CONCRETE_BACKENDS,
+          (
+              (
+                  'out_of_range_control_index',
+                  lambda: {
+                      'deformation_rig/control_joint_indices': np.array(
+                          [0, 1, 2, 9], dtype=np.int32
+                      )
+                  },
+                  'control_joint_indices',
+              ),
+              (
+                  'wrong_vertex_count',
+                  lambda: {
+                      'deformation_rig/skinning_weights': np.zeros(
+                          (4, 6), dtype=np.float32
+                      )
+                  },
+                  'skinning_weights must have shape',
+              ),
+              (
+                  'mismatched_control_joints',
+                  lambda: {
+                      'deformation_rig/joint_names': np.array(
+                          ['root', 'spine', 'other', 'arm_twist'],
+                          dtype=np.str_,
+                      )
+                  },
+                  'control joints of deformation_rig must match',
+              ),
+          ),
+      )
+  )
+  def test_file_with_invalid_rig_raises_value_error(
+      self,
+      gnm_class: _ConcreteGNMClass,
+      overrides_factory: Callable[[], Mapping[str, npt.NDArray[np.generic]]],
+      expected_regex: str,
+  ):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    source.set_deformation_rig(_make_helper_rig(source))
+    data_dict = source.to_numpy_data_dict()
+    flat_rig = data_dict.pop('deformation_rig').to_flat_dict()
+    output_path = (
+        epath.Path(self.create_tempdir().full_path) / 'invalid_rig.npz'
+    )
+    _save_model_dict_to_npz(
+        output_path, data_dict | flat_rig | dict(overrides_factory())
+    )
+
+    with self.assertRaisesRegex(ValueError, expected_regex):
+      gnm_class.from_custom_file(output_path)
 
 
 if __name__ == '__main__':
