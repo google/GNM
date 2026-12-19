@@ -22,8 +22,10 @@ https://github.com/google/GNM.
 
 # pylint: disable=protected-access
 
+import http.client
 import importlib
 import os
+import tempfile
 from typing import Any
 import urllib.request
 
@@ -53,28 +55,64 @@ def _download_file(
     destination: epath.Path,
     timeout: int = 120,
 ) -> epath.Path:
-  """Downloads a remote file via HTTP/HTTPS to a destination path atomically."""
+  """Downloads a remote file via HTTP/HTTPS to a destination path atomically.
+
+  The payload is streamed into a uniquely named temporary file that `tempfile`
+  creates exclusively (`O_CREAT | O_EXCL`, mode 0600) next to `destination`, so
+  a pre-planted file or symlink at a guessable path is never followed or
+  truncated. The temporary file is only moved onto `destination` once the full
+  body (as advertised by `Content-Length`, when present) has been received, so
+  a truncated download is never promoted into the cache.
+
+  Args:
+    url: Remote HTTP/HTTPS URL to fetch.
+    destination: Final destination file path.
+    timeout: Socket timeout in seconds.
+
+  Returns:
+    `destination` once the download has completed and been moved into place.
+
+  Raises:
+    http.client.IncompleteRead: If fewer or more bytes than `Content-Length`
+      are received.
+  """
   destination.parent.mkdir(parents=True, exist_ok=True)
-  temp_destination = destination.with_suffix(
-      f'{destination.suffix}.tmp.{os.getpid()}'
-  )
   logging.info('Downloading %s to %s...', url, destination)
   req = urllib.request.Request(
       url,
       headers={'User-Agent': 'gnm-client-python'},
   )
+  temp_destination: epath.Path | None = None
   try:
     with (
         urllib.request.urlopen(req, timeout=timeout) as response,
-        temp_destination.open('wb') as out_f,
+        tempfile.NamedTemporaryFile(
+            mode='wb',
+            dir=str(destination.parent),
+            prefix=f'.{destination.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as out_f,
     ):
+      temp_destination = epath.Path(out_f.name)
+      bytes_read = 0
       while True:
         chunk = response.read(64 * 1024)
         if not chunk:
           break
         out_f.write(chunk)
-  except Exception:
-    if temp_destination.exists():
+        bytes_read += len(chunk)
+
+      headers = getattr(response, 'headers', None)
+      content_length_header = (
+          headers.get('Content-Length') if headers is not None else None
+      )
+      if content_length_header is not None:
+        expected_length = int(content_length_header)
+        if bytes_read != expected_length:
+          raise http.client.IncompleteRead(b'', expected_length - bytes_read)
+  except BaseException:
+    if temp_destination is not None and temp_destination.exists():
       temp_destination.unlink()
     raise
 

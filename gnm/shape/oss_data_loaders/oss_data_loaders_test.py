@@ -20,6 +20,7 @@ Tests remote file resolution and download logic for Hugging Face and Kaggle.
 # pylint: disable=protected-access
 
 import email.message
+import http.client
 import io
 import os
 from typing import Any
@@ -62,6 +63,16 @@ def _get_dummy_gnm_data_dict() -> dict[str, Any]:
       'vertex_groups': np.zeros((1, 1)),
       'vertex_group_names': ['group1'],
   }
+
+
+class _ResponseWithHeaders(io.BytesIO):
+  """In-memory HTTP response stand-in exposing `headers` like `urlopen`."""
+
+  def __init__(self, body: bytes, headers: dict[str, str]):
+    super().__init__(body)
+    self.headers = email.message.Message()
+    for name, value in headers.items():
+      self.headers[name] = value
 
 
 class OSSDataLoadersTest(parameterized.TestCase):
@@ -127,6 +138,49 @@ class OSSDataLoadersTest(parameterized.TestCase):
             'https://example.com/not_found.npz', dest_path
         )
       self.assertFalse(dest_path.exists())
+
+  def test_download_file_does_not_write_to_predictable_temp_path(self):
+    dest_path = self.temp_dir / 'gnm_head.npz'
+    # A file pre-planted at the legacy predictable `<dest>.tmp.<pid>` path
+    # (which could equally be a symlink to a victim file) must be left intact.
+    legacy_temp_path = dest_path.with_suffix(
+        f'{dest_path.suffix}.tmp.{os.getpid()}'
+    )
+    legacy_temp_path.write_bytes(b'planted')
+
+    with mock.patch.object(
+        urllib.request,
+        'urlopen',
+        return_value=io.BytesIO(self.dummy_npz_bytes),
+    ):
+      oss_data_loaders._download_file(
+          'https://huggingface.co/google/gnm-v3/resolve/main/v3_0/gnm_head.npz',
+          dest_path,
+      )
+
+    self.assertEqual(legacy_temp_path.read_bytes(), b'planted')
+    self.assertEqual(dest_path.read_bytes(), self.dummy_npz_bytes)
+    leftover = sorted(
+        p.name for p in self.temp_dir.iterdir() if p.name.endswith('.tmp')
+    )
+    self.assertEmpty(leftover)
+
+  def test_download_file_truncated_response_is_not_cached(self):
+    dest_path = self.temp_dir / 'truncated_model.npz'
+    truncated = self.dummy_npz_bytes[: len(self.dummy_npz_bytes) // 2]
+    mock_response = _ResponseWithHeaders(
+        truncated, {'Content-Length': str(len(self.dummy_npz_bytes))}
+    )
+
+    url = 'https://huggingface.co/google/gnm-v3/resolve/main/v3_0/gnm_head.npz'
+    with mock.patch.object(
+        urllib.request, 'urlopen', return_value=mock_response
+    ):
+      with self.assertRaises(http.client.IncompleteRead):
+        oss_data_loaders._download_file(url, dest_path)
+
+    self.assertFalse(dest_path.exists())
+    self.assertEqual(list(self.temp_dir.iterdir()), [])
 
   def test_load_model_from_remote_with_version_and_caching(self):
     dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
