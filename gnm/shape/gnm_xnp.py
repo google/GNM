@@ -591,33 +591,94 @@ class GNM(gnm_base.GNMBase):
       rotations: enpt.FloatArray['A1 ... An J 3'],
       translation: enpt.FloatArray['A1 ... An 3'],
   ) -> enpt.FloatArray['A1 ... An V 3']:
-    """Applies linear blend skinning to the input GNM vertices.
+    """Applies linear blend skinning, using `deformation_rig` when set.
+
+    When `self.deformation_rig` is `None`, skins directly over the J control
+    joints with `self.skinning_weights`. When `self.deformation_rig` is set,
+    runs forward kinematics over the J control joints, computes the
+    `(..., D, 4, 4)` deformation joint transforms (including twist for driven
+    rows), and skins `vertices` over the D deformation joints using
+    `deformation_rig.skinning_weights` and `joints` gathered by
+    `deformation_rig.control_joint_indices`.
 
     Args:
       vertices: The vertices in the bind pose, ([A1, ..., An], V, 3).
-      joints: The joints in the bind pose, ([A1, ..., An], J, 3).
-      rotations: GNM joint rotations in axis-angle format, ([A1, ..., An], J,
-        3). Interpreted as bone-aligned when `rotation_frame` is
+      joints: The control joint positions in the bind pose, ([A1, ..., An], J,
+        3).
+      rotations: Control joint rotations in axis-angle format, ([A1, ..., An],
+        J, 3). Interpreted as bone-aligned when `rotation_frame` is
         `JointRotationFrame.BONE_ALIGNED` (GNM version >= v4) and world-aligned
         otherwise.
-      translation: GNM root translation, ([A1, ..., An], 3).
+      translation: Root-joint translation, ([A1, ..., An], 3).
 
     Returns:
-      The posed vertices after applying linear blend skinning about the input
-      joints, ([A1, ..., An], V, 3).
+      The posed vertices after applying linear blend skinning,
+      ([A1, ..., An], V, 3).
+
+    Raises:
+      ValueError: If `deformation_rig` is set and its `num_control_joints` does
+        not equal `self.num_joints`, or if `deformation_rig` has twist drivers
+        and `self.bone_aligned_template_joint_orientations` is `None`.
     """
     if self.rotation_frame is JointRotationFrame.BONE_ALIGNED:
-      # Checking the shape first keeps a size-1 joint axis from broadcasting
-      # silently in the conversion.
+      # Convert before branching on the rig, so that forward kinematics and
+      # twist both get world-aligned rotations. Checking the shape first keeps
+      # a size-1 joint axis from broadcasting silently in the conversion.
       self._check_parameter_shapes(rotations=rotations)
       rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
-    return gnm_common.linear_blend_skinning(
-        local_vertices=vertices,
-        joint_positions=joints,
+    rig = self.deformation_rig
+    if rig is None:
+      return gnm_common.linear_blend_skinning(
+          local_vertices=vertices,
+          joint_positions=joints,
+          rotations=rotations,
+          translation=translation,
+          skinning_weights=self.skinning_weights,
+          joint_parent_indices=self.joint_parent_indices,
+      )
+    if rig.num_control_joints != self.num_joints:
+      raise ValueError(
+          f'deformation_rig has {rig.num_control_joints} control joints, but'
+          f' joint_names has {self.num_joints} entries.'
+      )
+    control_transforms = gnm_common.joint_transforms_world(
+        joints=joints,
         rotations=rotations,
         translation=translation,
-        skinning_weights=self.skinning_weights,
         joint_parent_indices=self.joint_parent_indices,
+    )
+    deformation_joint_transforms = (
+        gnm_deformation_rig.deformation_joint_transforms_world(
+            joint_transforms=control_transforms,
+            rotations=rotations,
+            bone_aligned_template_joint_orientations=(
+                self.bone_aligned_template_joint_orientations
+            ),
+            deformation_rig=rig,
+        )
+    )
+    if rig.has_helper_joints:
+      # Gather with the array module of `joints` rather than the module of the
+      # model. The `gnm_common` functions called in this method also pick their
+      # module from their inputs, so that, for example, a NumPy model can pose
+      # JAX or TensorFlow arrays; `asarray_like` also places the index tensor
+      # on the device of `joints` for PyTorch.
+      xnp = enp.get_np_module(joints)
+      deformation_joints = gnm_common.take(
+          joints,
+          gnm_common.asarray_like(
+              rig.control_joint_indices, joints, dtype=np.int32
+          ),
+          axis=-2,
+          xnp=xnp,
+      )
+    else:
+      deformation_joints = joints
+    return gnm_common.apply_linear_blend_skinning_with_transforms(
+        local_vertices=vertices,
+        joint_positions=deformation_joints,
+        joint_transforms_world_local=deformation_joint_transforms,
+        skinning_weights=rig.skinning_weights,
     )
 
   apply_linear_blend_skinning = vertex_positions_world
