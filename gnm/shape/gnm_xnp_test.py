@@ -48,6 +48,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 import tensorflow as tf
+import torch
 
 enpt = gnm_typing.enpt
 
@@ -3516,6 +3517,106 @@ class DeformationRigTracingAndPosingTest(parameterized.TestCase):
     self.assertTrue(np.all(np.isfinite(translation_gradient.numpy())))
     self.assertGreater(float(np.abs(rotations_gradient.numpy()).sum()), 0.0)
     self.assertGreater(float(np.abs(translation_gradient.numpy()).sum()), 0.0)
+
+  def _assert_finite_gradient(
+      self, tensor: torch.Tensor, expected_shape: tuple[int, ...]
+  ) -> torch.Tensor:
+    """Asserts `tensor.grad` is present, finite, and has `expected_shape`."""
+    gradient = tensor.grad
+    self.assertIsNotNone(gradient)
+    self.assertEqual(tuple(gradient.shape), expected_shape)
+    self.assertTrue(np.all(np.isfinite(gradient.detach().numpy())))
+    return gradient
+
+  def test_pytorch_posing_nonzero_rotations_produces_finite_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    rotations = torch.tensor(
+        _SAMPLE_ROTATIONS, dtype=torch.float32, requires_grad=True
+    )
+    translation = torch.tensor(
+        _SAMPLE_TRANSLATION, dtype=torch.float32, requires_grad=True
+    )
+
+    vertices = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        rotations,
+        translation,
+    )
+    (vertices**2).sum().backward()
+
+    rotations_gradient = self._assert_finite_gradient(rotations, (3, 3))
+    translation_gradient = self._assert_finite_gradient(translation, (3,))
+    self.assertGreater(float(rotations_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(translation_gradient.abs().sum()), 0.0)
+
+  def test_pytorch_posing_zero_rotations_produces_finite_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    zero_rotations = torch.zeros(
+        (3, 3), dtype=torch.float32, requires_grad=True
+    )
+    translation = torch.tensor(
+        _SAMPLE_TRANSLATION, dtype=torch.float32, requires_grad=True
+    )
+
+    vertices = gnm.vertex_positions_world(
+        gnm.template_vertex_positions,
+        gnm.template_joint_positions,
+        zero_rotations,
+        translation,
+    )
+    (vertices**2).sum().backward()
+
+    rotations_gradient = self._assert_finite_gradient(zero_rotations, (3, 3))
+    translation_gradient = self._assert_finite_gradient(translation, (3,))
+    self.assertGreater(float(rotations_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(translation_gradient.abs().sum()), 0.0)
+
+  def test_pytorch_call_nonzero_rotations_produces_finite_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    identity = torch.tensor([0.3], dtype=torch.float32, requires_grad=True)
+    rotations = torch.tensor(
+        _SAMPLE_ROTATIONS, dtype=torch.float32, requires_grad=True
+    )
+    translation = torch.tensor(
+        _SAMPLE_TRANSLATION, dtype=torch.float32, requires_grad=True
+    )
+
+    posed_vertices = gnm(
+        identity=identity, rotations=rotations, translation=translation
+    )
+    (posed_vertices**2).sum().backward()
+
+    identity_gradient = self._assert_finite_gradient(identity, (1,))
+    rotations_gradient = self._assert_finite_gradient(rotations, (3, 3))
+    translation_gradient = self._assert_finite_gradient(translation, (3,))
+    self.assertGreater(float(identity_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(rotations_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(translation_gradient.abs().sum()), 0.0)
+
+  def test_pytorch_call_zero_rotations_produces_finite_gradients(self):
+    gnm = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    identity = torch.tensor([0.3], dtype=torch.float32, requires_grad=True)
+    rotations = torch.zeros((3, 3), dtype=torch.float32, requires_grad=True)
+    translation = torch.tensor(
+        _SAMPLE_TRANSLATION, dtype=torch.float32, requires_grad=True
+    )
+
+    posed_vertices = gnm(
+        identity=identity, rotations=rotations, translation=translation
+    )
+    (posed_vertices**2).sum().backward()
+
+    identity_gradient = self._assert_finite_gradient(identity, (1,))
+    rotations_gradient = self._assert_finite_gradient(rotations, (3, 3))
+    translation_gradient = self._assert_finite_gradient(translation, (3,))
+    self.assertGreater(float(identity_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(rotations_gradient.abs().sum()), 0.0)
+    self.assertGreater(float(translation_gradient.abs().sum()), 0.0)
 
 
 if __name__ == '__main__':
