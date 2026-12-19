@@ -1573,6 +1573,9 @@ _REPLACEMENT_WEIGHTS = (
     (0.3, 0.6, 0.2, 0.5, 0.2),
     (0.5, 0.3, 0.2, 0.2, 0.3),
 )
+_ConcreteGNMClass = type[
+    gnm_numpy.GNM | gnm_jax.GNM | gnm_tensorflow.GNM | gnm_pytorch.GNM
+]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1829,6 +1832,174 @@ class DeformationRigFieldTest(parameterized.TestCase):
       gnm.set_deformation_rig(None)
     self.assertIs(gnm.deformation_rig, bad_shape_rig)
     self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_to_numpy_data_dict_emits_numpy_rig_only_when_helpers_set(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+
+    data_dict = gnm.to_numpy_data_dict()
+    exported_rig = data_dict['deformation_rig']
+    self.assertIsInstance(exported_rig, gnm_deformation_rig.DeformationRig)
+    self.assertIsInstance(exported_rig.skinning_weights, np.ndarray)
+    self.assertEqual(exported_rig.skinning_weights.dtype, np.float32)
+    self.assertTrue(exported_rig.skinning_weights.flags.owndata)
+    np.testing.assert_array_equal(
+        exported_rig.skinning_weights,
+        np.array(_HELPER_WEIGHTS, dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        data_dict['skinning_weights'], _CONTROL_WEIGHTS, atol=1e-6
+    )
+
+    # Mutating the exported dict does not affect the model.
+    exported_rig.skinning_weights[...] = -9.0
+    self.assertIs(gnm.deformation_rig, rig)
+    np.testing.assert_array_equal(
+        np.asarray(rig.skinning_weights),
+        np.array(_HELPER_WEIGHTS, dtype=np.float32),
+    )
+
+    # Directly-assigned rig without helpers updates weights and omits the key.
+    gnm.deformation_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names,
+        gnm.xnp.asarray(_REPLACEMENT_WEIGHTS, dtype=gnm.xnp.float32),
+    )
+    no_helper_dict = gnm.to_numpy_data_dict()
+    self.assertNotIn('deformation_rig', no_helper_dict)
+    np.testing.assert_array_equal(
+        no_helper_dict['skinning_weights'],
+        np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32),
+    )
+
+  @parameterized.named_parameters(
+      ('numpy_to_jax', PlaceholderGNM, gnm_jax.GNM),
+      ('jax_to_tensorflow', _PlaceholderJaxGNM, gnm_tensorflow.GNM),
+      ('tensorflow_to_pytorch', _PlaceholderTensorFlowGNM, gnm_pytorch.GNM),
+      ('pytorch_to_numpy', _PlaceholderPyTorchGNM, gnm_numpy.GNM),
+  )
+  def test_from_gnm_preserves_rig_across_backends(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    source = _make_bone_aligned_model(source_class)
+    source.set_deformation_rig(_make_helper_rig(source))
+
+    converted = target_class.from_gnm(source)
+
+    converted_rig = converted.deformation_rig
+    self.assertIsNotNone(converted_rig)
+    self.assertIs(
+        enp.get_np_module(converted_rig.skinning_weights),
+        converted.xnp,
+    )
+    np.testing.assert_allclose(
+        np.asarray(converted_rig.skinning_weights),
+        _HELPER_WEIGHTS,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(converted.skinning_weights), _CONTROL_WEIGHTS, atol=1e-6
+    )
+
+  def test_from_model_data_converts_helper_rig_and_refreshes_weights(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    model_data = source.to_numpy_data_dict()
+    model_data['skinning_weights'] = np.zeros((3, 5), dtype=np.float32)
+    model_data['deformation_rig'] = _make_helper_rig(source)
+
+    jax_gnm = gnm_jax.GNM._from_model_data(  # pylint: disable=protected-access
+        model_data
+    )
+
+    jax_rig = jax_gnm.deformation_rig
+    self.assertIsNotNone(jax_rig)
+    self.assertIs(enp.get_np_module(jax_rig.skinning_weights), jax_gnm.xnp)
+    self.assertEqual(jax_rig.skinning_weights.dtype, jax_gnm.xnp.float32)
+    np.testing.assert_allclose(
+        np.asarray(jax_rig.skinning_weights), _HELPER_WEIGHTS, atol=1e-6
+    )
+    self.assertIs(enp.get_np_module(jax_gnm.skinning_weights), jax_gnm.xnp)
+    np.testing.assert_allclose(
+        np.asarray(jax_gnm.skinning_weights), _CONTROL_WEIGHTS, atol=1e-6
+    )
+
+  def test_from_model_data_normalizes_identity_rig_to_none(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    model_data = source.to_numpy_data_dict()
+    model_data['skinning_weights'] = np.zeros((3, 5), dtype=np.float32)
+    model_data['deformation_rig'] = gnm_deformation_rig.DeformationRig.identity(
+        source.joint_names,
+        np.array(_REPLACEMENT_WEIGHTS, dtype=np.float32),
+    )
+
+    jax_gnm = gnm_jax.GNM._from_model_data(  # pylint: disable=protected-access
+        model_data
+    )
+
+    self.assertIsNone(jax_gnm.deformation_rig)
+    self.assertIs(enp.get_np_module(jax_gnm.skinning_weights), jax_gnm.xnp)
+    np.testing.assert_allclose(
+        np.asarray(jax_gnm.skinning_weights), _REPLACEMENT_WEIGHTS, atol=1e-6
+    )
+
+  def test_from_model_data_rejects_invalid_deformation_rig(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    model_data = source.to_numpy_data_dict()
+    model_data['deformation_rig'] = dataclasses.replace(
+        _make_helper_rig(source),
+        skinning_weights=np.zeros((4, 4), dtype=np.float32),
+    )
+
+    with self.assertRaisesRegex(ValueError, 'must have shape'):
+      gnm_numpy.GNM._from_model_data(  # pylint: disable=protected-access
+          model_data
+      )
+
+  def test_pytorch_from_gnm_detaches_requires_grad_helper_rig(self):
+    source = _make_bone_aligned_model(_PlaceholderPyTorchGNM)
+    rig_weights = source.xnp.tensor(
+        _HELPER_WEIGHTS, dtype=source.xnp.float32, requires_grad=True
+    )
+    source.set_deformation_rig(
+        dataclasses.replace(
+            _make_helper_rig(source), skinning_weights=rig_weights
+        )
+    )
+
+    converted = gnm_pytorch.GNM.from_gnm(source)
+
+    converted_rig = converted.deformation_rig
+    self.assertIsNotNone(converted_rig)
+    self.assertFalse(converted_rig.skinning_weights.requires_grad)
+    self.assertFalse(converted.skinning_weights.requires_grad)
+    np.testing.assert_allclose(
+        np.asarray(converted.skinning_weights), _CONTROL_WEIGHTS, atol=1e-6
+    )
+    self.assertIs(
+        converted.get_buffer('skinning_weights'), converted.skinning_weights
+    )
+    self.assertTrue(rig_weights.requires_grad)
+
+  def test_from_gnm_numpy_does_not_share_rig_memory(self):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    source_rig = _make_helper_rig(source)
+    source.set_deformation_rig(source_rig)
+
+    converted = gnm_numpy.GNM.from_gnm(source)
+
+    converted_rig = converted.deformation_rig
+    self.assertIsNotNone(converted_rig)
+    converted_rig.skinning_weights[...] = -5.0
+    np.testing.assert_array_equal(
+        source_rig.skinning_weights,
+        np.array(_HELPER_WEIGHTS, dtype=np.float32),
+    )
 
 
 if __name__ == '__main__':

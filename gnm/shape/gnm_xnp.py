@@ -295,12 +295,16 @@ class GNM(gnm_base.GNMBase):
     if not gnm_data_schema.is_model_data_valid(model_data):
       raise ValueError('Validation failed for GNM model data.')
     init_kwargs = cls._prepare_init_kwargs(model_data)
+    rig = init_kwargs['deformation_rig']
+    init_kwargs['deformation_rig'] = None
     # pylint: disable=no-value-for-parameter
     instance = super(GNM, cls).__new__(cls)
     # pylint: enable=no-value-for-parameter
     for k, v in init_kwargs.items():
       object.__setattr__(instance, k, v)
     instance.__post_init__()
+    if rig is not None:
+      instance.set_deformation_rig(rig.to_xnp(cls._get_np_module()))
     return instance
 
   def _validate_deformation_rig(
@@ -378,14 +382,22 @@ class GNM(gnm_base.GNMBase):
     All values are copies, so modifying the returned dict (or a GNM created from
     it with `from_gnm()`) never affects this instance, and vice versa.
 
-    When `self.deformation_rig` is `None`, `'deformation_rig'` is omitted so the
-    returned dict can be passed directly to `np.savez` without pickling `None`.
+    When `self.deformation_rig` is set, `'skinning_weights'` holds the
+    collapsed (J, V) weights computed from the rig; when it has helper joints,
+    `'deformation_rig'` is emitted as a NumPy-backed copy of the rig. Otherwise
+    `'deformation_rig'` is omitted so the returned dict can be passed directly
+    to `np.savez` without pickling. Callers saving a model that has a
+    `deformation_rig` to `.npz` must pop `'deformation_rig'` and flatten it
+    with `DeformationRig.to_flat_dict()` first.
     """
+    rig = self.deformation_rig
     data_dict = {}
     for field in dataclasses.fields(self):
-      val = getattr(self, field.name)
-      if field.name == 'deformation_rig' and val is None:
+      if field.name == 'deformation_rig':
         continue
+      if rig is not None and field.name == 'skinning_weights':
+        continue
+      val = getattr(self, field.name)
       if enp.lazy.is_array(val):
         # Convert JAX, PyTorch or TF tensors to numpy. `Tensor.numpy()` may
         # share memory with the tensor, and NumPy arrays are the instance's own
@@ -398,6 +410,11 @@ class GNM(gnm_base.GNMBase):
       else:
         val = copy.deepcopy(val)
       data_dict[field.name] = val
+    if rig is not None:
+      numpy_rig = rig.to_xnp(np)
+      data_dict['skinning_weights'] = numpy_rig.collapsed_skinning_weights()
+      if numpy_rig.has_helper_joints:
+        data_dict['deformation_rig'] = numpy_rig
     return data_dict
 
   def _check_parameter_shapes(
