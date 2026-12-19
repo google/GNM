@@ -35,7 +35,8 @@ class LandmarkTracker(tracker.Tracker):
   Attributes:
     model: Probabilistic `LandmarkModel` used for ROI refinement and sigma spike
       filtering.
-    detector: `Detector` used to initialize or re-acquire bounding boxes.
+    detector: `Detector` used to initialize or re-acquire bounding boxes when
+      `track_in_video` is not given `boxes_per_frame`.
     refinement_steps: Iterative ROI refinement passes per frame.
     tracking: Whether each frame's landmark ROI seeds the next frame.
     percentile: Sigma percentile monitored for distribution shifts.
@@ -67,7 +68,10 @@ class LandmarkTracker(tracker.Tracker):
 
     Args:
       video: Input RGB video frames.
-      boxes_per_frame: Optional precomputed bounding boxes per frame.
+      boxes_per_frame: Optional precomputed bounding boxes per frame. When
+        given, `detector` is not run, and a frame with no boxes has no
+        detection to start tracking from. When `None`, `detector` finds the
+        boxes.
 
     Returns:
       A list containing the ordered `TrackTube`.
@@ -101,9 +105,12 @@ class LandmarkTracker(tracker.Tracker):
         )
     ):
       if roi is None:
+        # An empty list of precomputed boxes means none were kept for this
+        # frame (for example after confidence filtering), so the detector only
+        # runs when no boxes were given at all.
         raw_boxes = (
             boxes_per_frame[i]
-            if (boxes_per_frame is not None and boxes_per_frame[i])
+            if boxes_per_frame is not None
             else self.detector.predict_from_image(frame)
         )
         valid_boxes = [box for box in raw_boxes if box is not None]
