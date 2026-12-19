@@ -1608,6 +1608,39 @@ def _make_helper_rig(
   )
 
 
+def _backend_case_product(
+    cases: Sequence[tuple[object, ...]],
+    backends: Sequence[
+        tuple[str, _PlaceholderGNMClass]
+    ] = _PLACEHOLDER_BACKENDS,
+) -> tuple[tuple[object, ...], ...]:
+  """Cross-products `backends` with named test cases."""
+  return tuple(
+      (f'{backend_name}_{case[0]}', placeholder_class, *case[1:])
+      for (backend_name, placeholder_class), case in itertools.product(
+          backends, cases
+      )
+  )
+
+
+def _make_untwisted_rig(
+    joint_names: tuple[str, ...],
+    # Deliberately accepts non-array stubs in addition to backend arrays so
+    # validation tests can pass unsupported weights objects.
+    skinning_weights: object,
+    control_joint_indices: tuple[int, ...],
+) -> gnm_deformation_rig.DeformationRig:
+  """Builds a `DeformationRig` with no twist drivers and zero fractions."""
+  num_joints = len(joint_names)
+  return gnm_deformation_rig.DeformationRig(
+      joint_names=joint_names,
+      skinning_weights=skinning_weights,
+      control_joint_indices=control_joint_indices,
+      twist_driver_indices=(gnm_deformation_rig.NO_TWIST_DRIVER,) * num_joints,
+      twist_fractions=(0.0,) * num_joints,
+  )
+
+
 class DeformationRigFieldTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
@@ -1717,50 +1750,123 @@ class DeformationRigFieldTest(parameterized.TestCase):
     self.assertTrue(gnm.skinning_weights.requires_grad)
 
   @parameterized.named_parameters(
+      *_backend_case_product((
+          (
+              'mismatched_control_joints',
+              ('root', 'wrong', 'arm', 'arm_twist'),
+              (0, 1, 2, 2),
+              (-1, -1, -1, 2),
+              (0.0, 0.0, 0.0, 0.5),
+              (4, 5),
+              'control joints of deformation_rig must match',
+          ),
+          (
+              'wrong_weights_shape',
+              ('root', 'spine', 'arm', 'arm_twist'),
+              (0, 1, 2, 2),
+              (-1, -1, -1, 2),
+              (0.0, 0.0, 0.0, 0.5),
+              (4, 4),
+              'skinning_weights must have shape',
+          ),
+          (
+              'twist_driver_without_helpers',
+              ('root', 'spine', 'arm'),
+              (0, 1, 2),
+              (-1, -1, 2),
+              (0.0, 0.0, 0.5),
+              (3, 5),
+              'without helper joints must not have twist drivers',
+          ),
+      )),
       (
-          'mismatched_control_joints',
-          ('root', 'wrong', 'arm', 'arm_twist'),
-          (0, 1, 2, 2),
-          (-1, -1, -1, 2),
-          (0.0, 0.0, 0.0, 0.5),
-          np.zeros((4, 5), dtype=np.float32),
+          'numpy_fewer_control_joints',
+          PlaceholderGNM,
+          ('root', 'spine'),
+          (0, 1),
+          (-1, -1),
+          (0.0, 0.0),
+          (2, 5),
           'control joints of deformation_rig must match',
       ),
       (
-          'wrong_weights_shape',
-          ('root', 'spine', 'arm', 'arm_twist'),
-          (0, 1, 2, 2),
-          (-1, -1, -1, 2),
-          (0.0, 0.0, 0.0, 0.5),
-          np.zeros((4, 4), dtype=np.float32),
-          'must have shape',
+          'numpy_extra_control_joint',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'extra'),
+          (0, 1, 2, 3),
+          (-1, -1, -1, -1),
+          (0.0, 0.0, 0.0, 0.0),
+          (4, 5),
+          'control joints of deformation_rig must match',
       ),
       (
-          'twist_driver_without_helpers',
+          'numpy_wrong_vertices_with_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (-1, -1, -1, -1),
+          (0.0, 0.0, 0.0, 0.0),
+          (4, 6),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_rank_one_with_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (-1, -1, -1, -1),
+          (0.0, 0.0, 0.0, 0.0),
+          (4,),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_rank_three_with_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (-1, -1, -1, -1),
+          (0.0, 0.0, 0.0, 0.0),
+          (4, 5, 1),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_wrong_vertices_without_helpers',
+          PlaceholderGNM,
           ('root', 'spine', 'arm'),
           (0, 1, 2),
-          (-1, -1, 2),
-          (0.0, 0.0, 0.5),
-          np.zeros((3, 5), dtype=np.float32),
-          'without helper joints must not have twist drivers',
+          (-1, -1, -1),
+          (0.0, 0.0, 0.0),
+          (3, 6),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_wrong_rows_without_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm'),
+          (0, 1, 2),
+          (-1, -1, -1),
+          (0.0, 0.0, 0.0),
+          (2, 5),
+          'skinning_weights must have shape',
       ),
   )
   def test_set_deformation_rig_rejects_invalid_value_leaving_model_unchanged(
       self,
+      placeholder_class: _PlaceholderGNMClass,
       joint_names: tuple[str, ...],
       control_joint_indices: tuple[int, ...],
       twist_driver_indices: tuple[int, ...],
       twist_fractions: tuple[float, ...],
-      skinning_weights: npt.NDArray[np.float32],
+      weights_shape: tuple[int, ...],
       error_regex: str,
   ):
-    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    gnm = _make_bone_aligned_model(placeholder_class)
     original_rig = _make_helper_rig(gnm)
     gnm.set_deformation_rig(original_rig)
     original_weights = gnm.skinning_weights
     bad_rig = gnm_deformation_rig.DeformationRig(
         joint_names=joint_names,
-        skinning_weights=skinning_weights,
+        skinning_weights=gnm.xnp.zeros(weights_shape, dtype=gnm.xnp.float32),
         control_joint_indices=control_joint_indices,
         twist_driver_indices=twist_driver_indices,
         twist_fractions=twist_fractions,
@@ -1769,6 +1875,119 @@ class DeformationRigFieldTest(parameterized.TestCase):
     with self.assertRaisesRegex(ValueError, error_regex):
       gnm.set_deformation_rig(bad_rig)
     self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          ('none_shape', lambda: _ShapedWeightsStub(None)),
+          (
+              'unknown_tensorflow_shape',
+              lambda: _ShapedWeightsStub(tf.TensorShape(None)),
+          ),
+          ('no_shape_attribute', object),
+      ))
+  )
+  def test_set_deformation_rig_rejects_unknown_weights_shape(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      # Deliberately constructs non-array stubs without a known shape to verify
+      # they are rejected with `TypeError` by the backend check.
+      bad_weights_factory: Callable[[], object],
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    original_rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(original_rig)
+    original_weights = gnm.skinning_weights
+
+    bad_rig = gnm_deformation_rig.DeformationRig.identity(
+        gnm.joint_names, bad_weights_factory()
+    )
+
+    # Backend validation runs before shape validation, so non-arrays raise
+    # `TypeError` even when they lack a known shape.
+    with self.assertRaises(TypeError):
+      gnm.set_deformation_rig(bad_rig)
+    self.assertIs(gnm.deformation_rig, original_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          (
+              'renamed_control_joint',
+              ('root', 'spine', 'other', 'arm_twist'),
+              (0, 1, 2, 2),
+              (4, 5),
+              'control joints of deformation_rig must match',
+          ),
+          (
+              'wrong_vertices_with_helpers',
+              ('root', 'spine', 'arm', 'arm_twist'),
+              (0, 1, 2, 2),
+              (4, 6),
+              'skinning_weights must have shape',
+          ),
+      )),
+      (
+          'numpy_fewer_control_joints',
+          PlaceholderGNM,
+          ('root', 'spine'),
+          (0, 1),
+          (2, 5),
+          'control joints of deformation_rig must match',
+      ),
+      (
+          'numpy_extra_control_joint',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'extra'),
+          (0, 1, 2, 3),
+          (4, 5),
+          'control joints of deformation_rig must match',
+      ),
+      (
+          'numpy_rank_three_with_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm', 'arm_twist'),
+          (0, 1, 2, 2),
+          (4, 5, 1),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_wrong_vertices_without_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm'),
+          (0, 1, 2),
+          (3, 6),
+          'skinning_weights must have shape',
+      ),
+      (
+          'numpy_wrong_rows_without_helpers',
+          PlaceholderGNM,
+          ('root', 'spine', 'arm'),
+          (0, 1, 2),
+          (2, 5),
+          'skinning_weights must have shape',
+      ),
+  )
+  def test_set_none_rejects_attached_rig_with_invalid_names_or_shape(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      joint_names: tuple[str, ...],
+      control_joint_indices: tuple[int, ...],
+      weights_shape: tuple[int, ...],
+      error_regex: str,
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    original_weights = gnm.skinning_weights
+    attached_rig = _make_untwisted_rig(
+        joint_names,
+        gnm.xnp.zeros(weights_shape, dtype=gnm.xnp.float32),
+        control_joint_indices,
+    )
+    gnm.deformation_rig = attached_rig
+
+    with self.assertRaisesRegex(ValueError, error_regex):
+      gnm.set_deformation_rig(None)
+    self.assertIs(gnm.deformation_rig, attached_rig)
     self.assertIs(gnm.skinning_weights, original_weights)
 
   @parameterized.named_parameters(
@@ -2034,21 +2253,6 @@ _HAND_CALCULATED_COLLAPSED_WEIGHTS = (
     (0.0, 0.0, 0.0, 1.0, 1.0, 0.0),
     (0.0, 0.0, 0.0, 0.0, 0.0, 1.0),
 )
-
-
-def _backend_case_product(
-    cases: Sequence[tuple[object, ...]],
-    backends: Sequence[
-        tuple[str, _PlaceholderGNMClass]
-    ] = _PLACEHOLDER_BACKENDS,
-) -> tuple[tuple[object, ...], ...]:
-  """Cross-products `backends` with named test cases."""
-  return tuple(
-      (f'{backend_name}_{case[0]}', placeholder_class, *case[1:])
-      for (backend_name, placeholder_class), case in itertools.product(
-          backends, cases
-      )
-  )
 
 
 def _world_aligned_case_product(
