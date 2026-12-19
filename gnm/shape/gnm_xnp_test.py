@@ -1641,6 +1641,32 @@ def _make_untwisted_rig(
   )
 
 
+def _mismatched_backend_rig_cases() -> tuple[tuple[object, ...], ...]:
+  """Returns mismatched (model_backend, weights_backend, rig_spec) cases."""
+  helper_joints = ('root', 'spine', 'arm', 'arm_twist')
+  helper_control_indices = (0, 1, 2, 2)
+  cases: list[tuple[object, ...]] = []
+  for model_name, model_class in _PLACEHOLDER_BACKENDS:
+    for weights_name, weights_class in _PLACEHOLDER_BACKENDS:
+      if model_class is weights_class:
+        continue
+      cases.append((
+          f'{model_name}_model_{weights_name}_weights_with_helpers',
+          model_class,
+          weights_class,
+          helper_joints,
+          helper_control_indices,
+      ))
+  cases.append((
+      'numpy_model_jax_weights_without_helpers',
+      PlaceholderGNM,
+      _PlaceholderJaxGNM,
+      ('root', 'spine', 'arm'),
+      (0, 1, 2),
+  ))
+  return tuple(cases)
+
+
 class DeformationRigFieldTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
@@ -1990,31 +2016,24 @@ class DeformationRigFieldTest(parameterized.TestCase):
     self.assertIs(gnm.deformation_rig, attached_rig)
     self.assertIs(gnm.skinning_weights, original_weights)
 
-  @parameterized.named_parameters(
-      ('numpy_model_jax_weights', PlaceholderGNM, _PlaceholderJaxGNM),
-      ('jax_model_tf_weights', _PlaceholderJaxGNM, _PlaceholderTensorFlowGNM),
-      (
-          'tf_model_pytorch_weights',
-          _PlaceholderTensorFlowGNM,
-          _PlaceholderPyTorchGNM,
-      ),
-      ('pytorch_model_numpy_weights', _PlaceholderPyTorchGNM, PlaceholderGNM),
-  )
+  @parameterized.named_parameters(*_mismatched_backend_rig_cases())
   def test_set_deformation_rig_rejects_mismatched_backend_unchanged(
       self,
       model_class: _PlaceholderGNMClass,
       weights_class: _PlaceholderGNMClass,
+      joint_names: tuple[str, ...],
+      control_joint_indices: tuple[int, ...],
   ):
     gnm = _make_bone_aligned_model(model_class)
     original_rig = _make_helper_rig(gnm)
     gnm.set_deformation_rig(original_rig)
     original_weights = gnm.skinning_weights
-    other_xnp = weights_class._get_np_module()  # pylint: disable=protected-access
-    bad_rig = dataclasses.replace(
-        original_rig,
-        skinning_weights=other_xnp.asarray(
-            _HELPER_WEIGHTS, dtype=other_xnp.float32
-        ),
+    # pylint: disable-next=protected-access
+    other_xnp = weights_class._get_np_module()
+    bad_rig = _make_untwisted_rig(
+        joint_names,
+        other_xnp.zeros((len(joint_names), 5), dtype=other_xnp.float32),
+        control_joint_indices,
     )
 
     with self.assertRaisesRegex(TypeError, 'same backend as the model'):
@@ -2022,10 +2041,35 @@ class DeformationRigFieldTest(parameterized.TestCase):
     self.assertIs(gnm.deformation_rig, original_rig)
     self.assertIs(gnm.skinning_weights, original_weights)
 
-  def test_set_deformation_rig_rejects_unsupported_weights_and_invalid_clear(
+  @parameterized.named_parameters(*_mismatched_backend_rig_cases())
+  def test_set_none_rejects_attached_rig_with_mismatched_weight_backend(
       self,
+      model_class: _PlaceholderGNMClass,
+      weights_class: _PlaceholderGNMClass,
+      joint_names: tuple[str, ...],
+      control_joint_indices: tuple[int, ...],
   ):
-    gnm = _make_bone_aligned_model(PlaceholderGNM)
+    gnm = _make_bone_aligned_model(model_class)
+    original_weights = gnm.skinning_weights
+    # pylint: disable-next=protected-access
+    other_xnp = weights_class._get_np_module()
+    attached_rig = _make_untwisted_rig(
+        joint_names,
+        other_xnp.zeros((len(joint_names), 5), dtype=other_xnp.float32),
+        control_joint_indices,
+    )
+    gnm.deformation_rig = attached_rig
+
+    with self.assertRaisesRegex(TypeError, 'same backend as the model'):
+      gnm.set_deformation_rig(None)
+    self.assertIs(gnm.deformation_rig, attached_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_set_deformation_rig_rejects_unsupported_weights_and_invalid_clear(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
     original_rig = _make_helper_rig(gnm)
     gnm.set_deformation_rig(original_rig)
     original_weights = gnm.skinning_weights
@@ -2049,12 +2093,31 @@ class DeformationRigFieldTest(parameterized.TestCase):
 
     # Clearing validates a directly-assigned invalid rig before mutating.
     bad_shape_rig = dataclasses.replace(
-        original_rig, skinning_weights=np.zeros((4, 4), dtype=np.float32)
+        original_rig,
+        skinning_weights=gnm.xnp.zeros((4, 4), dtype=gnm.xnp.float32),
     )
     gnm.deformation_rig = bad_shape_rig
-    with self.assertRaisesRegex(ValueError, 'must have shape'):
+    with self.assertRaisesRegex(ValueError, 'skinning_weights must have shape'):
       gnm.set_deformation_rig(None)
     self.assertIs(gnm.deformation_rig, bad_shape_rig)
+    self.assertIs(gnm.skinning_weights, original_weights)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_set_none_rejects_attached_rig_with_unsupported_weight_backend(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    original_weights = gnm.skinning_weights
+    attached_rig = _make_untwisted_rig(
+        ('root', 'spine', 'arm', 'arm_twist'),
+        _ShapedWeightsStub((4, 5)),
+        (0, 1, 2, 2),
+    )
+    gnm.deformation_rig = attached_rig
+
+    with self.assertRaises(TypeError):
+      gnm.set_deformation_rig(None)
+    self.assertIs(gnm.deformation_rig, attached_rig)
     self.assertIs(gnm.skinning_weights, original_weights)
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
