@@ -376,6 +376,19 @@ class GNM(gnm_base.GNMBase):
     self.skinning_weights = rig.skinning_weights
     self.deformation_rig = None
 
+  def without_helper_joints(self) -> Self:
+    """Returns a deep copy of the model without helper joints.
+
+    The returned model is a new instance of the same class and backend as
+    `self`, with `deformation_rig` set to `None` and `skinning_weights` holding
+    the collapsed (J, V) weights from `self.deformation_rig` (or a deep copy of
+    `self.skinning_weights` when `self.deformation_rig` is `None`). `self` is
+    left untouched.
+    """
+    collapsed = copy.deepcopy(self)
+    collapsed.set_deformation_rig(None)
+    return collapsed
+
   def to_numpy_data_dict(self) -> dict[str, Any]:
     """Returns a dictionary of the GNM data represented as NumPy arrays.
 

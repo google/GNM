@@ -2544,5 +2544,102 @@ class DeformationRigFileLoadingTest(parameterized.TestCase):
       gnm_numpy.GNM.from_custom_file(output_path)
 
 
+class WithoutHelperJointsTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_returns_collapsed_copy_leaving_original_unchanged(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    rig = _make_helper_rig(gnm)
+    gnm.set_deformation_rig(rig)
+    gnm.skinning_weights = gnm.xnp.zeros((3, 5), dtype=gnm.xnp.float32)
+
+    collapsed = gnm.without_helper_joints()
+
+    self.assertIsNot(collapsed, gnm)
+    self.assertIs(type(collapsed), placeholder_class)
+    self.assertIsNone(collapsed.deformation_rig)
+    self.assertIs(enp.get_np_module(collapsed.skinning_weights), collapsed.xnp)
+    np.testing.assert_allclose(
+        np.asarray(collapsed.skinning_weights),
+        _CONTROL_WEIGHTS,
+        rtol=0.0,
+        atol=1e-6,
+    )
+    self.assertIs(gnm.deformation_rig, rig)
+    np.testing.assert_array_equal(
+        np.asarray(gnm.skinning_weights),
+        np.zeros((3, 5), dtype=np.float32),
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_poses_like_rig_without_twist(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.set_deformation_rig(_make_helper_rig(gnm))
+    untwisted = _make_bone_aligned_model(placeholder_class)
+    untwisted.set_deformation_rig(_make_helper_rig(untwisted).without_twist())
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+
+    collapsed = gnm.without_helper_joints()
+    collapsed_vertices = collapsed.vertex_positions_world(
+        collapsed.template_vertex_positions,
+        collapsed.template_joint_positions,
+        rotations,
+        translation,
+    )
+    untwisted_vertices = untwisted.vertex_positions_world(
+        untwisted.template_vertex_positions,
+        untwisted.template_joint_positions,
+        rotations,
+        translation,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(collapsed_vertices),
+        np.asarray(untwisted_vertices),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_when_rig_is_none_returns_deep_copy(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+
+    copied = gnm.without_helper_joints()
+
+    self.assertIsNot(copied, gnm)
+    self.assertIs(type(copied), placeholder_class)
+    self.assertIsNone(copied.deformation_rig)
+    np.testing.assert_array_equal(
+        np.asarray(copied.skinning_weights),
+        np.asarray(gnm.skinning_weights),
+    )
+    cast(list[str], copied.joint_names).append('extra')
+    self.assertEqual(gnm.joint_names, ['root', 'spine', 'arm'])
+
+  @parameterized.named_parameters(
+      ('numpy', PlaceholderGNM),
+      ('pytorch', _PlaceholderPyTorchGNM),
+  )
+  def test_when_rig_is_none_shares_no_array_memory_with_original(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    expected_weights = np.asarray(gnm.skinning_weights).copy()
+
+    copied = gnm.without_helper_joints()
+    copied.skinning_weights[...] = -1.0
+
+    np.testing.assert_array_equal(
+        np.asarray(gnm.skinning_weights), expected_weights
+    )
+
+
 if __name__ == '__main__':
   absltest.main()
