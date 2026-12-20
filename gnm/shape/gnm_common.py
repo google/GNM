@@ -422,9 +422,10 @@ def rotation_matrix_to_axis_angles[ArrayT: Any](
   q_xyz = xnp.where(should_flip, -q_xyz, q_xyz)
 
   zero = xnp.asarray(0.0, dtype=rotation_matrix.dtype)
-  d = xnp.sqrt(
-      xnp.maximum(xnp.sum(xnp.square(q_xyz), axis=-1, keepdims=True), zero)
-  )
+  squared_d = xnp.sum(xnp.square(q_xyz), axis=-1, keepdims=True)
+  # Guard sqrt itself: masking sqrt(0) afterwards leaves NaN reverse gradients.
+  nonzero = squared_d > zero
+  d = xnp.where(nonzero, xnp.sqrt(xnp.where(nonzero, squared_d, 1.0)), zero)
   alpha = xnp.arctan2(d, w)
 
   safe_d = xnp.where(d > 0.0, d, 1.0)
