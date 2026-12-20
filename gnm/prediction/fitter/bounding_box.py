@@ -334,6 +334,7 @@ def _normalize_box_scalar(
   if value is None:
     return jnp.full(target_batch_shape, default_value, dtype=dtype)
   arr = jnp.asarray(value, dtype=dtype)
+  original_arr = arr
   if (
       arr.ndim == 1
       and target_batch_shape[0] == 1
@@ -344,8 +345,13 @@ def _normalize_box_scalar(
     arr = arr[:, :, jnp.newaxis]
   try:
     return jnp.broadcast_to(arr, target_batch_shape)
-  except ValueError as err:
-    raise ValueError(
-        f"BoundingBox {name} shape {arr.shape} is not broadcastable to"
-        f" {target_batch_shape}."
-    ) from err
+  except ValueError:
+    # Prefer the existing compact layouts when they fit, but also accept
+    # already-broadcastable shapes such as (F, 1) shared across people.
+    try:
+      return jnp.broadcast_to(original_arr, target_batch_shape)
+    except ValueError as err:
+      raise ValueError(
+          f"BoundingBox {name} shape {original_arr.shape} is not broadcastable"
+          f" to {target_batch_shape}."
+      ) from err
