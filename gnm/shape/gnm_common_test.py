@@ -240,6 +240,52 @@ class RotationMatrixToAxisAnglesTest(parameterized.TestCase):
     )
 
 
+  @parameterized.parameters(False, True)
+  def test_jax_identity_reverse_jacobian(self, jit):
+    """Checks the analytic derivative at the neutral rotation."""
+    convert = gnm_common.rotation_matrix_to_axis_angles
+    reverse = jax.jacrev(convert)
+    if jit:
+      reverse = jax.jit(reverse)
+    matrix = jnp.eye(3)
+    expected = np.zeros((3, 3, 3), dtype=np.float32)
+    expected[0, 2, 1], expected[0, 1, 2] = 0.5, -0.5
+    expected[1, 0, 2], expected[1, 2, 0] = 0.5, -0.5
+    expected[2, 1, 0], expected[2, 0, 1] = 0.5, -0.5
+
+    np.testing.assert_allclose(reverse(matrix), expected, atol=1e-7)
+    np.testing.assert_allclose(reverse(matrix), jax.jacfwd(convert)(matrix))
+
+  @parameterized.parameters(False, True)
+  def test_jax_mixed_batch_roundtrip_gradient(self, jit):
+    """A neutral batch member must not introduce NaN gradients."""
+    rotations = jnp.array([[0.0, 0.0, 0.0], [1e-5, 0.0, 0.0],
+                           [0.1, -0.2, 0.3]])
+
+    def roundtrip_sum(values):
+      matrices = gnm_common.axis_angle_to_rotation_matrix(values)
+      return jnp.sum(gnm_common.rotation_matrix_to_axis_angles(matrices))
+
+    gradient = jax.grad(roundtrip_sum)
+    if jit:
+      gradient = jax.jit(gradient)
+    np.testing.assert_allclose(gradient(rotations), np.ones((3, 3)), atol=1e-6)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_near_zero_angles_are_not_clamped(self, xnp):
+    """Preserves forward values below the conversion's epsilon."""
+    angles = np.array([0.0, 1e-8, 1e-5], dtype=np.float32)
+    matrices = np.zeros((3, 3, 3), dtype=np.float32)
+    matrices[:, 0, 0] = 1.0
+    matrices[:, 1, 1] = matrices[:, 2, 2] = np.cos(angles)
+    matrices[:, 2, 1] = np.sin(angles)
+    matrices[:, 1, 2] = -np.sin(angles)
+    expected = np.zeros((3, 3), dtype=np.float32)
+    expected[:, 0] = angles
+    actual = gnm_common.rotation_matrix_to_axis_angles(xnp.asarray(matrices))
+    np.testing.assert_allclose(np.asarray(actual), expected, rtol=1e-6, atol=0)
+
+
 class JointTransformsWorldTest(parameterized.TestCase):
   """Tests for the forward-kinematics joint transforms."""
 
