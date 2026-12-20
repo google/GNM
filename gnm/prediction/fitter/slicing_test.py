@@ -49,6 +49,33 @@ class SlicingTest(absltest.TestCase):
         (0, slice(None), 2),
     )
 
+  def test_normalize_key_with_array_indices_and_ellipsis(self):
+    for indices in (
+        np.array([2, 0]), np.array([True, False, True]),
+        np.array([], dtype=np.int32), jnp.array([2, 0]), [2, 0],
+    ):
+      for axis in (0, 1, 2):
+        with self.subTest(indices=indices, axis=axis):
+          if axis == 0:
+            key = (indices, Ellipsis)
+          elif axis == 1:
+            key = (slice(None), indices, Ellipsis)
+          else:
+            key = (Ellipsis, indices)
+          normalized = slicing.normalize_key(key)
+          self.assertIs(normalized[axis], indices)
+          for other_axis in set(range(3)) - {axis}:
+            self.assertEqual(normalized[other_axis], slice(None))
+
+  def test_array_indices_do_not_bypass_ellipsis_validation(self):
+    indices = np.array([0, 1])
+    with self.assertRaisesRegex(IndexError, 'single ellipsis'):
+      slicing.normalize_key((indices, Ellipsis, Ellipsis))
+    with self.assertRaisesRegex(IndexError, 'Too many indices'):
+      slicing.normalize_key((indices, 0, 0, 0, Ellipsis))
+    with self.assertRaisesRegex(IndexError, 'Index array must be 1D'):
+      slicing.slice_array(np.zeros((3, 3, 2)), (np.array([[0, 1]]), Ellipsis))
+
   def test_normalize_key_rejects_strings_and_invalid_tuples(self):
     with self.assertRaises(TypeError):
       slicing.normalize_key(cast(slicing.IndexKey, "landmarks"))
