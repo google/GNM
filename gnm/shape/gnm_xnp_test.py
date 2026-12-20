@@ -4160,6 +4160,13 @@ def _assert_data_dicts_equal(
       test_case.assertEqual(actual_value, expected_value)
 
 
+# Landmarks on vertices 0, 1 and 2 of the 5-vertex placeholder models.
+_PRUNING_LANDMARKS = gnm_landmarks.LandmarksConfiguration(
+    indices=np.array([[0, 1, 2], [2, 0, 1]], dtype=np.int32),
+    weights=np.array([[0.5, 0.3, 0.2], [0.25, 0.6, 0.15]], dtype=np.float32),
+)
+
+
 def _to_backend_int_indices(
     gnm: gnm_xnp.GNM, indices: Sequence[int]
 ) -> enpt.IntArray:
@@ -4631,6 +4638,110 @@ class DeformationRigSerializationAndPruningTest(parameterized.TestCase):
     self.assertIs(gnm.template_vertex_positions, original_vertices)
     self.assertIs(gnm.skinning_weights, original_weights)
     self.assertIs(gnm.deformation_rig, rig)
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          ('cached_before_pruning', True, ((4, 2, 0, 1),)),
+          ('first_evaluated_after_pruning', False, ((4, 2, 0, 1),)),
+          ('pruned_twice', False, ((4, 2, 0, 1), (3, 1, 2))),
+      ))
+  )
+  def test_landmarks_follow_pruned_vertices(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      evaluate_before_pruning: bool,
+      keep_vertices_per_step: tuple[tuple[int, ...], ...],
+  ):
+    reference = _make_bone_aligned_model(placeholder_class)
+    pruned = copy.deepcopy(reference)
+    landmarks_type = gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68
+    rotations = reference.xnp.asarray(
+        _SAMPLE_ROTATIONS, dtype=reference.xnp.float32
+    )
+
+    with mock.patch.object(
+        gnm_landmarks,
+        'load_landmarks',
+        autospec=True,
+        return_value=_PRUNING_LANDMARKS,
+    ):
+      _, expected_landmarks = reference.vertices_and_landmarks(
+          landmarks_type, rotations=rotations
+      )
+      if evaluate_before_pruning:
+        pruned.vertices_and_landmarks(landmarks_type)
+      for keep_vertices in keep_vertices_per_step:
+        pruned.prune_vertices(np.array(keep_vertices, dtype=np.int32))
+      _, landmarks = pruned.vertices_and_landmarks(
+          landmarks_type, rotations=rotations
+      )
+
+    np.testing.assert_allclose(
+        np.asarray(landmarks), np.asarray(expected_landmarks), atol=1e-6
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_landmarks_follow_pruned_vertices_through_without_helper_joints(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    reference = _make_bone_aligned_model(placeholder_class)
+    pruned = copy.deepcopy(reference)
+    pruned.prune_vertices(np.array([4, 2, 0, 1], dtype=np.int32))
+    landmarks_type = gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68
+
+    with mock.patch.object(
+        gnm_landmarks,
+        'load_landmarks',
+        autospec=True,
+        return_value=_PRUNING_LANDMARKS,
+    ):
+      _, expected_landmarks = reference.vertices_and_landmarks(landmarks_type)
+      _, landmarks = pruned.without_helper_joints().vertices_and_landmarks(
+          landmarks_type
+      )
+
+    np.testing.assert_allclose(
+        np.asarray(landmarks), np.asarray(expected_landmarks), atol=1e-6
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_landmarks_on_removed_vertices_raise(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(placeholder_class)
+    gnm.prune_vertices(np.array([4, 3, 0, 1], dtype=np.int32))
+
+    with mock.patch.object(
+        gnm_landmarks,
+        'load_landmarks',
+        autospec=True,
+        return_value=_PRUNING_LANDMARKS,
+    ):
+      with self.assertRaisesRegex(ValueError, 'removed by `prune_vertices`'):
+        gnm.vertices_and_landmarks(
+            gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68
+        )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_landmarks_of_model_created_from_pruned_data_raise(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    pruned = _make_bone_aligned_model(placeholder_class)
+    pruned.prune_vertices(np.array([4, 2, 0, 1], dtype=np.int32))
+    rebuilt = gnm_numpy.GNM.from_gnm(pruned)
+    landmarks_type = gnm_landmarks.GNMLandmarksType.HEAD_SPARSE_68
+
+    with mock.patch.object(
+        gnm_landmarks,
+        'load_landmarks',
+        autospec=True,
+        return_value=_PRUNING_LANDMARKS,
+    ):
+      with self.assertRaisesRegex(ValueError, 'created from pruned data'):
+        rebuilt.vertices_and_landmarks(landmarks_type)
+      rebuilt.prune_vertices(np.array([2, 1, 0], dtype=np.int32))
+      with self.assertRaisesRegex(ValueError, 'created from pruned data'):
+        rebuilt.vertices_and_landmarks(landmarks_type)
 
 
 def _make_pytorch_placeholder() -> _PlaceholderPyTorchGNM:
