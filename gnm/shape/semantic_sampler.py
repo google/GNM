@@ -508,8 +508,6 @@ def _create_combined_one_hot_labels(
 class IdentitySampler:
   """Samples identities from a Conditional VAE."""
 
-  # These dimensions were determined from the notebook state
-  _LATENT_DIM = 64
   _NUM_GENDER_CLASSES = 2
   _NUM_ETHNICITIES_CLASSES = 4
   _GENDER_LABEL_MAP = {Gender.FEMALE: 'Female', Gender.MALE: 'Male'}
@@ -595,7 +593,18 @@ class IdentitySampler:
       self, model_file: epath.PathLike, *, verbose: bool = False
   ) -> None:
     self._decoder = _MlpDecoder(model_file)
+    expected_condition_dim = (
+        self._NUM_GENDER_CLASSES + self._NUM_ETHNICITIES_CLASSES
+    )
+    if self._decoder.condition_dim != expected_condition_dim:
+      raise ValueError(
+          'Expected identity decoder condition_dim to be '
+          f'{expected_condition_dim} ({self._NUM_GENDER_CLASSES} gender + '
+          f'{self._NUM_ETHNICITIES_CLASSES} ethnicity), got '
+          f'{self._decoder.condition_dim}.'
+      )
     self._condition_dim = self._decoder.condition_dim
+    self._latent_dim = self._decoder.latent_dim
     if verbose:
       print('IdentitySampler initialized and decoder model loaded.')
 
@@ -631,7 +640,7 @@ class IdentitySampler:
     labels_for_decoder = np.repeat(combined_ohe_label, num_samples, axis=0)
 
     rng = _get_rng(rng)
-    z_sample = rng.normal(size=(num_samples, self._LATENT_DIM)).astype(
+    z_sample = rng.normal(size=(num_samples, self._latent_dim)).astype(
         'float32'
     )
 
@@ -732,7 +741,7 @@ class IdentitySampler:
     labels_for_decoder = np.repeat(blended_combined_ohe, num_samples, axis=0)
 
     rng = _get_rng(rng)
-    z_sample = rng.normal(size=(num_samples, self._LATENT_DIM)).astype(
+    z_sample = rng.normal(size=(num_samples, self._latent_dim)).astype(
         'float32'
     )
 
@@ -776,7 +785,7 @@ class IdentitySampler:
         [gender_weights, ethnicity_weights], axis=1, dtype=np.float32
     )
     latent_vectors = rng.normal(
-        size=(num_samples, self._LATENT_DIM)
+        size=(num_samples, self._latent_dim)
     ).astype(np.float32)
 
     return self._decoder.predict([latent_vectors, labels_for_decoder])
