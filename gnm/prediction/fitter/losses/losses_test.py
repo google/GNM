@@ -24,6 +24,7 @@ from gnm.prediction.fitter import correspondences as correspondences_module
 from gnm.prediction.fitter import forward as forward_module
 from gnm.prediction.fitter import landmarks as landmarks_module
 from gnm.prediction.fitter import parameters as param_module
+from gnm.prediction.fitter import reduce as reduce_module
 from gnm.prediction.fitter import routing
 from gnm.prediction.fitter.losses import base
 from gnm.prediction.fitter.losses import composite
@@ -235,6 +236,75 @@ class LossesTest(parameterized.TestCase):
         joint_transforms, mask=multiview_mask
     )
     self.assertGreater(float(rot_loss), 0.0)
+
+  @parameterized.parameters(3, 5)
+  def test_temporal_window_ignores_masked_frames(
+      self, window_length: int
+  ) -> None:
+    valid_frames = jax.random.normal(jax.random.PRNGKey(0), (1, 7, 1, 4, 3))
+    padded_frames = jnp.concatenate(
+        [valid_frames, jnp.full((1, 2, 1, 4, 3), 1000.0)], axis=1
+    )
+    mask = (jnp.arange(9) < 7)[jnp.newaxis, :, jnp.newaxis]
+
+    def evaluate(
+        loss_term: base.LossTerm,
+        argument: str,
+        frames: jt.Float[jt.Array, "..."],
+        frame_mask: jt.Bool[jt.Array, "..."] | None,
+    ) -> tuple[jt.Float[jt.Array, ""], jt.Float[jt.Array, "..."]]:
+      return jax.value_and_grad(
+          lambda value: loss_term(**{argument: value}, mask=frame_mask)
+      )(frames)
+
+    for loss_term, argument in (
+        (temporal.TemporalLoss(window_length=window_length), "sequence"),
+        (
+            temporal.TemporalVertexVelocityLoss(
+                weight=1.0, window_length=window_length
+            ),
+            "vertices",
+        ),
+        (
+            temporal.TemporalVertexAccelerationLoss(
+                weight=1.0, window_length=window_length
+            ),
+            "vertices",
+        ),
+    ):
+      with self.subTest(loss_term.name):
+        expected_loss, expected_grad = evaluate(
+            loss_term, argument, valid_frames, None
+        )
+        loss, grad = evaluate(loss_term, argument, padded_frames, mask)
+        self.assertAlmostEqual(float(loss), float(expected_loss), places=4)
+        self.assertTrue(jnp.allclose(grad[:, :7], expected_grad, atol=1e-6))
+        self.assertTrue(jnp.all(grad[:, 7:] == 0.0))
+
+  def test_temporal_window_filters_runs_of_valid_frames_separately(
+      self,
+  ) -> None:
+    frames = jax.random.normal(jax.random.PRNGKey(0), (1, 12, 1, 3))
+    mask = jnp.ones((1, 12, 1), dtype=jnp.bool_).at[:, 5:7].set(False)
+
+    def sum_loss(
+        sequence: jt.Float[jt.Array, "..."],
+        sequence_mask: jt.Bool[jt.Array, "..."] | None = None,
+    ) -> float:
+      return float(
+          temporal.temporal_difference_loss(
+              sequence,
+              window_length=5,
+              mask=sequence_mask,
+              reduction=reduce_module.Reduction.SUM,
+          )
+      )
+
+    self.assertAlmostEqual(
+        sum_loss(frames.at[:, 5:7].set(1000.0), mask),
+        sum_loss(frames[:, :5]) + sum_loss(frames[:, 7:]),
+        places=3,
+    )
 
   def test_temporal_vertex_loss_terms(self) -> None:
     single_frame_vertices = jnp.zeros((1, 1, 10, 3), dtype=jnp.float32)

@@ -64,14 +64,6 @@ def temporal_difference_loss(
     return jnp.array(0.0, dtype=sequence.dtype)
 
   diff = jnp.diff(sequence, n=order, axis=norm_axis)
-  if window_length is not None and window_length > 1:
-    diff = diff - _sliding_window_average(
-        diff, window_length=window_length, axis=norm_axis
-    )
-  if fps > 0.0:
-    diff = diff * (float(fps) ** order)
-
-  squared_diff = jnp.square(diff)
 
   if mask is not None:
     effective_mask = jnp.asarray(mask, dtype=jnp.bool_)
@@ -83,14 +75,23 @@ def temporal_difference_loss(
           effective_mask, order=order, axis=norm_axis
       )
     if (
-        squared_diff.ndim > 2
+        diff.ndim > 2
         and effective_mask.ndim > 2
-        and squared_diff.shape[2] == 1
+        and diff.shape[2] == 1
         and effective_mask.shape[2] > 1
     ):
       effective_mask = jnp.any(effective_mask, axis=2, keepdims=True)
   else:
     effective_mask = None
+
+  if window_length is not None and window_length > 1:
+    diff = diff - _sliding_window_average(
+        diff, window_length=window_length, axis=norm_axis, mask=effective_mask
+    )
+  if fps > 0.0:
+    diff = diff * (float(fps) ** order)
+
+  squared_diff = jnp.square(diff)
 
   if reduction == reduce_module.Reduction.NONE:
     masked_sq = reduce_module.reduce(
@@ -414,8 +415,14 @@ def _sliding_window_average(
     *,
     window_length: int,
     axis: int = 1,
+    mask: jt.Bool[jt.Array, "..."] | None = None,
 ) -> jt.Float[jt.Array, "*batch"]:
-  """Applies a reflect-padded 1D boxcar filter along `axis`."""
+  """Applies a reflect-padded 1D boxcar filter along `axis`.
+
+  With a `mask`, every run of consecutive valid entries along `axis` is
+  filtered as a sequence of its own, so valid entries do not depend on masked
+  ones.
+  """
   if window_length < 1:
     raise ValueError(f"window_length must be >= 1, got {window_length}.")
   if window_length > 1 and window_length % 2 == 0:
@@ -428,6 +435,10 @@ def _sliding_window_average(
     return values
 
   half_window = min(window_length // 2, num_frames - 1)
+  if mask is not None:
+    return _masked_sliding_window_average(
+        values, mask, half_window=half_window, axis=normalized_axis
+    )
   effective_window_length = 2 * half_window + 1
 
   pad_widths = [(0, 0)] * values.ndim
@@ -445,6 +456,46 @@ def _sliding_window_average(
 
   stacked_windows = jax.vmap(_slice_at_offset)(window_offsets)
   return jnp.mean(stacked_windows, axis=0)
+
+
+def _masked_sliding_window_average(
+    values: jt.Float[jt.Array, "*batch"],
+    mask: jt.Bool[jt.Array, "..."],
+    *,
+    half_window: int,
+    axis: int,
+) -> jt.Float[jt.Array, "*batch"]:
+  """Applies the boxcar filter to each run of valid entries along `axis`."""
+  num_frames = values.shape[axis]
+  frame_shape = [1] * values.ndim
+  frame_shape[axis] = num_frames
+  frames = jnp.arange(num_frames).reshape(frame_shape)
+  valid = jnp.expand_dims(mask, axis=tuple(range(mask.ndim, values.ndim)))
+  # First and last frame of the run of valid entries containing each frame.
+  run_start = jax.lax.cummax(jnp.where(valid, -1, frames), axis=axis) + 1
+  run_end = (
+      jax.lax.cummin(
+          jnp.where(valid, num_frames, frames), axis=axis, reverse=True
+      )
+      - 1
+  )
+  run_half_window = jnp.clip(run_end - run_start, 0, half_window)
+
+  window_sum = jnp.zeros_like(values)
+  for offset in range(-half_window, half_window + 1):
+    position = frames + offset
+    reflected = jnp.where(
+        position < run_start,
+        2 * run_start - position,
+        jnp.where(position > run_end, 2 * run_end - position, position),
+    )
+    window_values = jnp.take_along_axis(
+        values, jnp.clip(reflected, 0, num_frames - 1), axis=axis
+    )
+    window_sum = window_sum + jnp.where(
+        abs(offset) <= run_half_window, window_values, 0.0
+    )
+  return window_sum / (2 * run_half_window + 1)
 
 
 def _intersect_temporal_mask(
