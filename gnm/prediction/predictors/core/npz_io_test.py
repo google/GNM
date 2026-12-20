@@ -55,9 +55,10 @@ class NpzIoTest(parameterized.TestCase):
         loaded['array_2'], self.sample_arrays['array_2']
     )
 
-  def test_save_and_load_bytes_io(self) -> None:
+  @parameterized.parameters(True, False)
+  def test_save_and_load_bytes_io(self, compressed: bool) -> None:
     buffer = io.BytesIO()
-    npz_io.save_npz(buffer, self.sample_arrays)
+    npz_io.save_npz(buffer, self.sample_arrays, compressed=compressed)
     buffer.seek(0)
     loaded = npz_io.load_npz(buffer)
     self.assertEqual(set(loaded.keys()), {'array_1', 'array_2'})
@@ -104,6 +105,19 @@ class NpzIoTest(parameterized.TestCase):
       np.testing.assert_array_equal(
           loaded['array_2'], self.sample_arrays['array_2']
       )
+
+  @parameterized.parameters(True, False)
+  def test_save_npz_rejects_structured_object_before_writing(
+      self, compressed: bool
+  ) -> None:
+    bad_arrays = {
+        'good': np.arange(3),
+        'bad': np.zeros(1, dtype=[('nested', [('value', object)])]),
+    }
+    buffer = io.BytesIO(b'original contents')
+    with self.assertRaisesRegex(ValueError, 'Object arrays cannot be saved'):
+      npz_io.save_npz(buffer, bad_arrays, compressed=compressed)
+    self.assertEqual(buffer.getvalue(), b'original contents')
 
   @parameterized.parameters(True, False)
   def test_save_npz_rejects_object_array(self, compressed: bool) -> None:
