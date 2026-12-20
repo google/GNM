@@ -203,6 +203,9 @@ class GNM(gnm_base.GNMBase):
             enpt.FloatArray,
         ],
     ] = {}
+    # Maps each vertex of the unpruned topology to its current index, or to -1
+    # once removed. None until `prune_vertices` runs on this instance.
+    self._unpruned_vertex_mapper: npt.NDArray[np.int32] | None = None
 
   @property
   def xnp(self) -> enp.NpModule:
@@ -597,12 +600,20 @@ class GNM(gnm_base.GNMBase):
     Returns:
       A tuple of (vertices, landmarks) where vertices has shape
       ([A1, ..., An], V, 3) and landmarks has shape ([A1, ..., An], L, 3).
+
+    Raises:
+      ValueError: If the landmarks do not match the model body part, use
+        vertices removed by `prune_vertices`, or the model was created from
+        already pruned data.
     """
     gnm_landmarks.check_body_part_compatibility(landmarks_type, self.body_part)
     if landmarks_type not in self._landmarks:
       config = gnm_landmarks.load_landmarks(landmarks_type)
       self._landmarks[landmarks_type] = (
-          self.xnp.asarray(config.indices, dtype=self.xnp.int32),
+          self.xnp.asarray(
+              self._landmark_vertex_indices(landmarks_type, config.indices),
+              dtype=self.xnp.int32,
+          ),
           self.xnp.asarray(config.weights, dtype=self.xnp.float32),
       )
     indices, weights = self._landmarks[landmarks_type]
@@ -618,6 +629,29 @@ class GNM(gnm_base.GNMBase):
     face_vertices = gnm_common.take(vertices, indices, axis=-2, xnp=self.xnp)
     landmarks = self.xnp.sum(face_vertices * weights[..., None], axis=-2)
     return vertices, landmarks
+
+  def _landmark_vertex_indices(
+      self,
+      landmarks_type: gnm_landmarks.GNMLandmarksType,
+      indices: npt.NDArray[np.int32],
+  ) -> npt.NDArray[np.int32]:
+    """Maps landmark vertex indices of the unpruned topology to this model."""
+    mapper = self._unpruned_vertex_mapper
+    if mapper is None:
+      # `prune_vertices` keeps `mirror_indices` at the unpruned vertex count.
+      if self.mirror_indices.shape[0] != self.num_vertices:
+        raise ValueError(
+            f'Landmarks {landmarks_type} are defined on the unpruned vertices,'
+            ' whose mapping is unknown for a model created from pruned data.'
+        )
+      return indices
+    mapped_indices = mapper[indices]
+    if np.any(mapped_indices < 0):
+      raise ValueError(
+          f'Landmarks {landmarks_type} use vertices removed by'
+          ' `prune_vertices`.'
+      )
+    return mapped_indices
 
   def vertex_positions_world(
       self,
@@ -1240,7 +1274,9 @@ class GNM(gnm_base.GNMBase):
 
     Faces that lose a vertex are removed together with their texture
     coordinates. Cached properties derived from the mesh are recomputed on next
-    access. `mirror_indices` is left unchanged.
+    access. `mirror_indices` is left unchanged. `vertices_and_landmarks` keeps
+    following the remaining vertices and raises once a landmark vertex is
+    removed, or when the model was created from already pruned data.
 
     When `self.deformation_rig` is set, validates it against the model before
     mutating any state, slices `deformation_rig.skinning_weights` along the
@@ -1339,6 +1375,15 @@ class GNM(gnm_base.GNMBase):
       self.skinning_weights = collapsed_weights
       self.deformation_rig = pruned_rig
 
+    mapper = gnm_common.to_numpy(mapper)
+    previous_mapper = self._unpruned_vertex_mapper
+    if previous_mapper is not None:
+      self._unpruned_vertex_mapper = np.where(
+          previous_mapper >= 0, mapper[previous_mapper], -1
+      )
+    elif self.mirror_indices.shape[0] == num_vertices:
+      self._unpruned_vertex_mapper = mapper
+    self._landmarks.clear()
     _clear_cached_properties(self)
 
 
