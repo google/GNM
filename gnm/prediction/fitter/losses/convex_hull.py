@@ -32,6 +32,10 @@ from scipy import spatial
 import typeguard
 
 
+_FPS_DENSE_DISTANCE_BUDGET_BYTES = 8 * 1024**2
+_FPS_DISTANCE_BLOCK_ROWS = 64
+
+
 @pytree.pytree_dataclass
 class ConvexHullTest(pytree.PyTreeNode):
   """Precomputed specification of an intersection test for one convex hull.
@@ -412,17 +416,60 @@ def _furthest_point_sample(
   if count <= 1:
     return np.array([0], dtype=np.int32)
 
-  all_pairs_dists = spatial.distance.cdist(points, points, metric="euclidean")
-  flat_max_index = int(np.argmax(all_pairs_dists))
+  # Keep small groups on the dense path (at most 8 MiB of float64 distances).
+  # Larger groups find the exact diameter in row blocks, then compute only the
+  # distances needed by each greedy step. The diameter search remains O(N**2)
+  # work, but no longer requires O(N**2) storage.
+  all_pairs_dists = None
+  float64_bytes = np.dtype(np.float64).itemsize
+  dense_bytes = num_points * num_points * float64_bytes
+  if dense_bytes <= _FPS_DENSE_DISTANCE_BUDGET_BYTES:
+    all_pairs_dists = spatial.distance.cdist(points, points, metric="euclidean")
+    flat_max_index = int(np.argmax(all_pairs_dists))
+  else:
+    # cdist promotes to float64; convert once rather than once per row block.
+    points = np.asarray(points, dtype=np.float64)
+    block_rows = max(1, min(
+        _FPS_DISTANCE_BLOCK_ROWS,
+        _FPS_DENSE_DISTANCE_BUDGET_BYTES // (num_points * float64_bytes),
+    ))
+    largest_distance = -np.inf
+    flat_max_index = 0
+    for start in range(0, num_points, block_rows):
+      block_distances = spatial.distance.cdist(
+          points[start : start + block_rows], points, metric="euclidean"
+      )
+      local_index = int(np.argmax(block_distances))
+      maximum = block_distances.flat[local_index]
+      # Strict comparison retains the first row-major maximum on ties, as in
+      # np.argmax of the dense matrix. Its first NaN also wins, if present.
+      if np.isnan(maximum) or maximum > largest_distance:
+        largest_distance = maximum
+        flat_max_index = start * num_points + local_index
+      del block_distances
+      if np.isnan(maximum):
+        break
+
   first_index, second_index = divmod(flat_max_index, num_points)
   selected_indices: list[int] = [int(first_index), int(second_index)]
-  min_distances = np.minimum(
-      all_pairs_dists[:, first_index], all_pairs_dists[:, second_index]
-  )
+  if all_pairs_dists is not None:
+    min_distances = np.minimum(
+        all_pairs_dists[:, first_index], all_pairs_dists[:, second_index]
+    )
+  else:
+    min_distances = spatial.distance.cdist(
+        points[[first_index, second_index]], points, metric="euclidean"
+    ).min(axis=0)
 
   while len(selected_indices) < count:
     next_index = int(np.argmax(min_distances))
     selected_indices.append(next_index)
-    min_distances = np.minimum(min_distances, all_pairs_dists[:, next_index])
+    if all_pairs_dists is not None:
+      next_distances = all_pairs_dists[:, next_index]
+    else:
+      next_distances = spatial.distance.cdist(
+          points[next_index : next_index + 1], points, metric="euclidean"
+      )[0]
+    min_distances = np.minimum(min_distances, next_distances)
 
   return np.asarray(selected_indices, dtype=np.int32)
