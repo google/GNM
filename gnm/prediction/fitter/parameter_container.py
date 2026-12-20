@@ -321,7 +321,9 @@ class Parameter(pytree.PyTreeNode):
       new_value: Updated parameter array with 3D `(P, F, U)` batch dimensions
         (or canonicalizable to 3D).
       mask: Optional boolean validity mask of shape `(P, F, U)`. When provided,
-        only masked-true entries contribute to the mean over `reduction_axes`.
+        only masked-true entries update the parameter or contribute to the mean
+        over `reduction_axes`, and masked-out slices preserve existing values
+        when broadcast-compatible.
 
     Returns:
       A new `Parameter` instance with the reduced value.
@@ -335,30 +337,77 @@ class Parameter(pytree.PyTreeNode):
       )
 
     reduction_axes = self.sharing.reduction_axes
-    if not reduction_axes:
-      reduced = arr
-    elif mask is None:
-      reduced = jnp.mean(arr, axis=reduction_axes, keepdims=True)
-    else:
-      mask_arr = jnp.asarray(mask, dtype=arr.dtype)
-      if mask_arr.ndim == 2:
-        mask_arr = jnp.expand_dims(mask_arr, axis=2)
-      broadcast_mask = jnp.broadcast_to(mask_arr, arr.shape[:3])
-      expanded_mask = jnp.reshape(
-          broadcast_mask,
-          (*broadcast_mask.shape, *((1,) * self.semantic_rank)),
-      )
-      weighted_sum = jnp.sum(
-          arr * expanded_mask, axis=reduction_axes, keepdims=True
-      )
-      weight_count = jnp.sum(expanded_mask, axis=reduction_axes, keepdims=True)
-      fallback_mean = jnp.mean(arr, axis=reduction_axes, keepdims=True)
-      reduced = jnp.where(
-          weight_count > 0,
-          weighted_sum / jnp.maximum(weight_count, 1.0),
-          fallback_mean,
-      )
+    if mask is None:
+      if not reduction_axes:
+        reduced = arr
+      else:
+        reduced = jnp.mean(arr, axis=reduction_axes, keepdims=True)
+      return self.replace(value=reduced)
 
+    raw_mask = jnp.asarray(mask)
+    if raw_mask.ndim == 2:
+      raw_mask = jnp.expand_dims(raw_mask, axis=2)
+    active_3d = jnp.broadcast_to(
+        raw_mask if raw_mask.dtype == jnp.bool_ else (raw_mask > 0),
+        arr.shape[:3],
+    )
+    expanded_shape = (*arr.shape[:3], *((1,) * self.semantic_rank))
+    expanded_active = jnp.reshape(active_3d, expanded_shape)
+
+    target_reduced_batch = tuple(
+        1 if axis in reduction_axes else arr.shape[axis] for axis in range(3)
+    )
+    target_reduced_shape = (*target_reduced_batch, *arr.shape[3:])
+    prior_canonical = canonicalize_parameter_value(
+        self.value, sharing=self.sharing, semantic_rank=self.semantic_rank
+    ).astype(arr.dtype)
+    can_broadcast_prior = prior_canonical.shape[3:] == arr.shape[3:] and all(
+        prior_dim in (1, target_dim)
+        for prior_dim, target_dim in zip(
+            prior_canonical.shape[:3], target_reduced_batch
+        )
+    )
+
+    if not reduction_axes:
+      if can_broadcast_prior:
+        fallback_reduced = jnp.broadcast_to(
+            prior_canonical, target_reduced_shape
+        )
+        reduced = jnp.where(expanded_active, arr, fallback_reduced)
+      else:
+        reduced = arr
+      return self.replace(value=reduced)
+
+    safe_arr = jnp.where(expanded_active, arr, 0.0)
+    if raw_mask.dtype == jnp.bool_:
+      expanded_weights = expanded_active.astype(arr.dtype)
+    else:
+      weights_3d = jnp.broadcast_to(
+          raw_mask.astype(arr.dtype), arr.shape[:3]
+      )
+      expanded_weights = jnp.where(
+          expanded_active,
+          jnp.reshape(weights_3d, expanded_shape),
+          0.0,
+      )
+    weighted_sum = jnp.sum(
+        safe_arr * expanded_weights, axis=reduction_axes, keepdims=True
+    )
+    weight_count = jnp.sum(
+        expanded_weights, axis=reduction_axes, keepdims=True
+    )
+    safe_weight_count = jnp.where(weight_count > 0, weight_count, 1.0)
+    if can_broadcast_prior:
+      fallback_reduced = jnp.broadcast_to(
+          prior_canonical, target_reduced_shape
+      )
+    else:
+      fallback_reduced = jnp.mean(arr, axis=reduction_axes, keepdims=True)
+    reduced = jnp.where(
+        weight_count > 0,
+        weighted_sum / safe_weight_count,
+        fallback_reduced,
+    )
     return self.replace(value=reduced)
 
   def __getitem__(self, key: slicing.IndexKey) -> Self:
