@@ -98,15 +98,56 @@ class ReduceTest(parameterized.TestCase):
     # 4 active elements in row 0, sum is 4.0, denom is 4.0, mean is 1.0.
     np.testing.assert_allclose(mean_res, 1.0)
 
-  def test_reduce_all_masked_safe_division(self):
-    values = jnp.array([1.0, 2.0, 3.0], dtype=jnp.float32)
-    mask = jnp.zeros((3,), dtype=jnp.bool_)
+  @parameterized.product(
+      dtype=(jnp.float16, jnp.bfloat16, jnp.float32),
+      floating_mask=(False, True),
+  )
+  def test_reduce_all_masked_safe_division(self, dtype, floating_mask):
+    values = jnp.array([1.0, 2.0, 3.0], dtype=dtype)
+    mask = jnp.zeros((3,), dtype=dtype if floating_mask else jnp.bool_)
+    for reduce_fn in (fitting_reduce.reduce, jax.jit(fitting_reduce.reduce)):
+      mean_res = reduce_fn(values, mask=mask)
+      self.assertEqual(mean_res.dtype, dtype)
+      self.assertTrue(jnp.isfinite(mean_res))
+      np.testing.assert_allclose(mean_res, 0.0)
 
-    mean_res = fitting_reduce.reduce(
-        values, mask=mask, reduction=fitting_reduce.Reduction.MEAN
-    )
-    self.assertTrue(jnp.isfinite(mean_res))
-    np.testing.assert_allclose(mean_res, 0.0)
+  @parameterized.parameters(jnp.float16, jnp.bfloat16, jnp.float32)
+  def test_reduce_empty_and_active_groups_preserve_dtype_and_gradients(
+      self, dtype
+  ):
+    values = jnp.array([[1.0, 2.0], [3.0, 5.0]], dtype=dtype)
+    mask = jnp.array([[False, False], [True, True]])
+
+    def mean_by_row(v):
+      return fitting_reduce.reduce(v, mask=mask, axis=1)
+
+    for mean_fn in (mean_by_row, jax.jit(mean_by_row)):
+      result = mean_fn(values)
+      self.assertEqual(result.dtype, dtype)
+      np.testing.assert_allclose(result, [0.0, 4.0])
+    gradient = jax.jit(jax.grad(lambda v: jnp.sum(mean_by_row(v))))(values)
+    self.assertEqual(gradient.dtype, dtype)
+    self.assertTrue(jnp.all(jnp.isfinite(gradient)))
+    np.testing.assert_allclose(gradient, [[0.0, 0.0], [0.5, 0.5]])
+
+  @parameterized.parameters(2**-24, 2**-20, 2**-16)
+  def test_reduce_preserves_positive_half_subnormal_weights(self, weight):
+    values = jnp.array([2.0], dtype=jnp.float16)
+    mask = jnp.array([weight], dtype=jnp.float16)
+    result = jax.jit(fitting_reduce.reduce)(values, mask=mask)
+    self.assertEqual(result.dtype, jnp.float16)
+    np.testing.assert_allclose(result, 2.0)
+
+  @parameterized.parameters(jnp.float16, jnp.float32)
+  def test_reduce_preserves_explicit_positive_denominator_floor(self, dtype):
+    values = jnp.array([2.0], dtype=dtype)
+    mask = jnp.array([0.125], dtype=dtype)
+    result = fitting_reduce.reduce(values, mask=mask, epsilon=0.25)
+    self.assertEqual(result.dtype, dtype)
+    np.testing.assert_allclose(result, 1.0)
+    self.assertTrue(jnp.isnan(
+        fitting_reduce.reduce(values, mask=mask, epsilon=float('nan'))
+    ))
 
   def test_reduce_validation_errors(self):
     values = jnp.ones((2, 3), dtype=jnp.float32)
