@@ -136,10 +136,9 @@ def load_sample(
     image_processor = image_io.ImageProcessor.from_images([images])
   else:
     loaded_frames = [
-        _read_and_scale_rgb_image(path, scale=scale) for path in media_paths
+        _read_and_scale_rgb_image(path, scale=scale)
+        for path in media_paths[:max_frames]
     ]
-    if max_frames is not None:
-      loaded_frames = loaded_frames[:max_frames]
     images = np.stack(loaded_frames, axis=0)
     scenario = scenario_module.Scenario.SINGLE_PERSON_IMAGES
     image_processor = image_io.ImageProcessor.from_images(loaded_frames)
