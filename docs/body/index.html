@@ -1,0 +1,1090 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GNM Body &mdash; A Generative Anthropometric Model of the Human Body</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232563eb'/%3E%3Cstop offset='100%25' stop-color='%230ea5e9'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Ccircle cx='16' cy='16' r='6.5' fill='none' stroke='%23ffffff' stroke-width='2.5'/%3E%3C/svg%3E"
+  />
+  <meta
+    name="description"
+    content="GNM Body: A Generative Anthropometric Model of the Human Body — disentangled skeleton scale, residual body, head, hand, and facial expression spaces, model formulation, linear basis gallery, and real-time browser demo."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="./body.css" />
+</head>
+<body id="top">
+  <!-- Floating Translucent Glassmorphic Pill Navigation -->
+  <header class="floating-nav-wrap">
+    <nav class="floating-nav" aria-label="GNM Body sections">
+      <a class="nav-brand nav-back-arrow" href="../index.html#human-models">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M19 12H5" />
+          <path d="m11 18-6-6 6-6" />
+        </svg>
+        <span>GNM Ecosystem</span>
+      </a>
+      <span class="nav-divider" aria-hidden="true"></span>
+      <div class="nav-items">
+        <a class="nav-pill-link is-active" href="#sec1" data-scrollspy="sec1">Shape Space</a>
+        <a class="nav-pill-link" href="#sec2" data-scrollspy="sec2">Formulation</a>
+        <a class="nav-pill-link" href="#sec3" data-scrollspy="sec3">Basis Gallery</a>
+        <a class="nav-pill-link" href="#sec4" data-scrollspy="sec4">3D Demo</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="head-main">
+    <!-- Hero Title, Actions, Full-Width Teaser, & Section Overview -->
+    <section class="head-hero" aria-labelledby="body-title">
+      <div class="head-hero-header">
+        <h1 class="head-hero-title" id="body-title">GNM Body</h1>
+        <p class="head-hero-subtitle">A Generative Anthropometric Model of the Human Body</p>
+        <div class="head-hero-actions">
+          <a
+            class="btn btn-primary"
+            href="https://github.com/google/GNM"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+            </svg>
+            <span>Code on GitHub</span>
+          </a>
+          <a class="btn btn-secondary" href="#sec4">
+            <span>Launch 3D Demo</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Model Preview Disclaimer -->
+      <aside class="disclaimer-card" aria-labelledby="disclaimer-heading">
+        <h2 class="disclaimer-title" id="disclaimer-heading">Model Preview Disclaimer</h2>
+        <p class="disclaimer-text">
+          This is a preview of GNM Body without trained pose correctives; articulated deformations
+          use linear blend skinning (LBS) with the 88-joint swing-twist rig. Trained pose correctives
+          will be included in a future release without changing the API. This allows developers to
+          get started with GNM Body immediately and to seamlessly benefit from improvements in the
+          future.
+        </p>
+      </aside>
+
+      <figure class="hero-teaser" aria-label="GNM Body overview animation">
+        <div class="hero-teaser-stage">
+          <video
+            id="hero-teaser-video"
+            src="./assets/teaser/gnm_body_teaser.mp4"
+            autoplay
+            loop
+            muted
+            playsinline
+            controls
+            preload="auto"
+          ></video>
+        </div>
+      </figure>
+
+      <ul class="head-toc" aria-label="GNM Body sections overview">
+        <li>
+          <a class="head-toc-link" href="#sec1">Shape Space</a>
+          <span>Continuous morphing across the skeleton scale, residual body, head delta, hand delta, and facial expression spaces.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec2">Pose Articulation</a>
+          <span>Bone-aligned pose transformations across 64 control joints with 24 swing-twist helper joints (88 LBS joints).</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec2">Model Formulation</a>
+          <span>Combines the template mesh, skeleton scales, residual and part deltas, facial expressions, and LBS skinning.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec3">Basis Gallery</a>
+          <span>Leading basis modes for skeleton scales, residual body deltas, head deltas, and hand deltas.</span>
+        </li>
+        <li>
+          <a class="head-toc-link" href="#sec4">3D Demo</a>
+          <span>Real-time browser viewer for skeleton scales, identity deltas, facial expressions, and 88-joint pose.</span>
+        </li>
+      </ul>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 1: Identity & Expression Spaces
+         ===================================================================== -->
+    <section class="head-section" id="sec1" aria-labelledby="sec1-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec1-heading">
+          <span class="sec-title-name">Identity &amp; Expression Spaces</span>
+        </h2>
+        <p class="sec-lead">
+          Continuous interpolation through 15 random samples across each identity subspace and the
+          facial expression space. Note that the facial expression space is that of
+          <a href="../head/index.html">GNM Head</a> and thus fully compatible, however, the
+          identity space is not.
+        </p>
+      </div>
+
+      <!-- Row 1: Full-body identity spaces -->
+      <div class="s1-row-body">
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Skeleton Scale Space</h3>
+            <span class="s1-panel-chip">61 dims</span>
+          </div>
+          <div class="s1-video-stage portrait">
+            <video
+              class="s1-sync-video"
+              src="../assets/media/body/sec1/skeleton_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Skeleton scale component dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">61</span>
+              <span class="s1-metric-label">per-bone axial scale modes (<code>skel_*</code>)</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">5</span><span>torso, neck &amp; head bones</span></li>
+              <li><span class="s1-part-count">48</span><span>L/R arm, hand &amp; finger bones (24 each)</span></li>
+              <li><span class="s1-part-count">8</span><span>L/R leg, foot &amp; toe bones (4 each)</span></li>
+            </ul>
+            <p class="s1-panel-note">
+              Sampled via the skeletal PCA mapping over the same 61 modes.
+            </p>
+          </div>
+        </article>
+
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Residual Body Identity Space</h3>
+            <span class="s1-panel-chip">100 dims</span>
+          </div>
+          <div class="s1-video-stage portrait">
+            <video
+              class="s1-sync-video"
+              src="../assets/media/body/sec1/body_delta_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Residual body identity dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">100</span>
+              <span class="s1-metric-label">residual body delta components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">100</span><span>soft-tissue &amp; build modes (<code>body_000..099</code>)</span></li>
+            </ul>
+          </div>
+        </article>
+      </div>
+
+      <!-- Row 2: Localized Head, Hand, and Facial Expression spaces -->
+      <div class="s1-row-parts">
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Head Identity Deltas</h3>
+            <span class="s1-panel-chip">183 dims</span>
+          </div>
+          <div class="s1-video-stage square">
+            <video
+              class="s1-sync-video"
+              src="../assets/media/body/sec1/head_delta_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Head identity delta dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">183</span>
+              <span class="s1-metric-label">head identity components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">100</span><span>head / face (<code>face_000..099</code>)</span></li>
+              <li><span class="s1-part-count">80</span><span>teeth &amp; gums (<code>teeth_000..079</code>)</span></li>
+              <li><span class="s1-part-count">3</span><span>eyeballs (<code>eyes_000..002</code>)</span></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Hand Identity Deltas</h3>
+            <span class="s1-panel-chip">8 dims</span>
+          </div>
+          <div class="s1-video-stage square">
+            <video
+              class="s1-sync-video"
+              src="../assets/media/body/sec1/hand_delta_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Hand identity delta dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">8</span>
+              <span class="s1-metric-label">bilateral hand delta components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">8</span><span>bilateral orthogonal modes (<code>hand_000..007</code>)</span></li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="s1-panel-card">
+          <div class="s1-panel-head">
+            <h3 class="s1-panel-title">Facial Expression Space</h3>
+            <span class="s1-panel-chip s1-panel-chip--expr">383 dims</span>
+          </div>
+          <div class="s1-video-stage square">
+            <video
+              class="s1-sync-video"
+              src="../assets/media/body/sec1/expression_morph.mp4"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="auto"
+            ></video>
+          </div>
+          <div class="s1-panel-breakdown" aria-label="Expression component dimensionality">
+            <div class="s1-metric-header">
+              <span class="s1-metric-total">383</span>
+              <span class="s1-metric-label">expression components</span>
+            </div>
+            <ul class="s1-part-list">
+              <li><span class="s1-part-count">100</span><span>left eye region</span></li>
+              <li><span class="s1-part-count">100</span><span>right eye region</span></li>
+              <li><span class="s1-part-count">150</span><span>lower face region</span></li>
+              <li><span class="s1-part-count">32</span><span>tongue</span></li>
+              <li><span class="s1-part-count">1</span><span>eyeball / pupil</span></li>
+            </ul>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 2: Model Formulation
+         ===================================================================== -->
+    <section class="head-section" id="sec2" aria-labelledby="sec2-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec2-heading">
+          <span class="sec-title-name">Model Formulation</span>
+        </h2>
+        <p class="sec-lead">
+          Decomposition into template mesh, skeleton scales, residual and part identity deltas,
+          facial expressions, and 88-joint swing-twist LBS.
+        </p>
+      </div>
+
+      <div class="s2-card">
+        <div class="s2-equation-stage">
+          <div
+            class="s2-equation-row"
+            role="group"
+            aria-label="Visual equation: bracket template plus skeleton scales plus residual and part deltas plus facial expression close bracket LBS pose equals final mesh"
+          >
+            <!-- Additive bind-pose group -->
+            <div class="s2-equation-group">
+              <div class="eq-bracket eq-c1" aria-hidden="true">
+                <svg viewBox="0 0 18 200" preserveAspectRatio="none">
+                  <path d="M16 4 C7 4 4 10 4 22 L4 178 C4 190 7 196 16 196" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-c2m">
+                <img
+                  src="../assets/media/body/sec2/template.png"
+                  alt="Neutral gray GNM Body template mesh"
+                />
+              </div>
+              <div class="eq-caption eq-c2c" data-part="template">
+                <span class="eq-label">template mesh</span>
+              </div>
+
+              <div class="eq-op eq-c3" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-c4m">
+                <video
+                  class="s2-sync-video"
+                  src="../assets/media/body/sec2/skeleton.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Skeletal scale variation in coral"
+                ></video>
+              </div>
+              <div class="eq-caption eq-c4c" data-part="skel">
+                <span class="eq-label">skeleton scales</span>
+              </div>
+
+              <div class="eq-op eq-c5" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-c6m">
+                <video
+                  class="s2-sync-video"
+                  src="../assets/media/body/sec2/identity_delta.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Residual body, head, and hand identity deltas in violet"
+                ></video>
+              </div>
+              <div class="eq-caption eq-c6c" data-part="delta">
+                <span class="eq-label">residual &amp; part deltas</span>
+              </div>
+
+              <div class="eq-op eq-c7" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-c8m">
+                <video
+                  class="s2-sync-video"
+                  src="../assets/media/body/sec2/expression.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Facial expression variation in emerald green"
+                ></video>
+              </div>
+              <div class="eq-caption eq-c8c" data-part="expression">
+                <span class="eq-label">expression (head)</span>
+              </div>
+
+              <div class="eq-bracket eq-c9" aria-hidden="true">
+                <svg viewBox="0 0 18 200" preserveAspectRatio="none">
+                  <path d="M2 4 C11 4 14 10 14 22 L14 178 C14 190 11 196 2 196" />
+                </svg>
+              </div>
+            </div>
+
+            <!-- LBS Pose & Final Mesh -->
+            <div class="s2-equation-rhs">
+              <div class="eq-op eq-c10" aria-hidden="true" title="Linear Blend Skinning">
+                <span class="eq-op-sub">LBS</span>
+              </div>
+
+              <div class="eq-media-wrap eq-c11m">
+                <video
+                  class="s2-sync-video"
+                  src="../assets/media/body/sec2/pose.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Articulated 88-joint pose variation in gold"
+                ></video>
+              </div>
+              <div class="eq-caption eq-c11c" data-part="pose">
+                <span class="eq-label">pose</span>
+              </div>
+
+              <div class="eq-op eq-c12" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+                  <line x1="5" y1="9" x2="19" y2="9" /><line x1="5" y1="15" x2="19" y2="15" />
+                </svg>
+              </div>
+
+              <div class="eq-media-wrap eq-c13m">
+                <video
+                  class="s2-sync-video"
+                  src="../assets/media/body/sec2/final_mesh.mp4"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  preload="auto"
+                  aria-label="Final posed GNM Body mesh in GNM blue"
+                ></video>
+              </div>
+              <div class="eq-caption eq-c13c" data-part="final">
+                <span class="eq-label">final mesh</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="s2-explanation">
+          <p>
+            GNM Body forms the bind-pose mesh by adding
+            <span class="term-dot" style="background:var(--c-skel)"></span><strong>61 analytical per-bone axial scales</strong>
+            (hips XZ-anchored and feet ground-planted),
+            <span class="term-dot" style="background:var(--c-delta)"></span><strong>291 identity deltas</strong>
+            (100 body, 100 face, 80 teeth, 8 hand, 3 eyeball), and
+            <span class="term-dot" style="background:var(--c-expression)"></span><strong>383 facial expression blendshapes</strong>
+            to the <span class="term-dot" style="background:var(--c-template)"></span>template mesh.
+            A skeletal PCA mapping (<code>skeletal_pca_mapping</code>) re-parameterizes the same
+            61 bone-scale modes into uncorrelated PCA coordinates.
+          </p>
+          <p>
+            Joint centers remain fixed across all 62 non-eye joints under every body, face, teeth,
+            hand, and eyeball delta, decoupling skeleton proportions from surface shape. Bone-aligned
+            rotations across 64 control joints and root translation drive an
+            <strong>88-joint swing-twist rig</strong> (64 control joints and 24 limb twist helpers)
+            via linear blend skinning (LBS) to apply the
+            <span class="term-dot" style="background:var(--c-pose)"></span>pose and obtain the
+            <span class="term-dot" style="background:var(--c-final)"></span>final mesh.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 3: Linear Identity Bases
+         ===================================================================== -->
+    <section class="head-section" id="sec3" aria-labelledby="sec3-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec3-heading">
+          <span class="sec-title-name">Linear Identity Bases</span>
+        </h2>
+        <p class="sec-lead">
+          Up to the first 20 basis components per identity subspace, sweeping each component
+          symmetrically in both directions. Click any clip to pause or resume.
+        </p>
+      </div>
+
+      <!-- Unified Overview & Part Links Panel -->
+      <div class="s4-overview-panel" aria-label="Identity basis summary and section links">
+        <div class="s4-overview-col">
+          <div class="s4-overview-head">
+            <h3 class="s4-overview-title">Global &amp; Body Identity</h3>
+            <span class="s4-overview-total">161 components</span>
+          </div>
+          <ul class="s4-part-link-list">
+            <li>
+              <a href="#sec3-skeleton" data-jump="#sec3-skeleton">Skeleton Scale Space</a>
+              <span class="s4-part-note">&mdash; 61 analytical bone scales (two coordinate views):</span>
+              <ul class="s4-sub-link-list">
+                <li>
+                  <a href="#sec3-skel-bones" data-jump="#sec3-skel-bones">Native Bone Scales</a>
+                  <span class="s4-part-note">&mdash; 12 anatomical groups (<code>skel_*</code>)</span>
+                </li>
+                <li>
+                  <a href="#sec3-skel-pca" data-jump="#sec3-skel-pca">Correlated Skeletal PCA</a>
+                  <span class="s4-part-note">&mdash; 61 PCA modes</span>
+                </li>
+              </ul>
+            </li>
+            <li>
+              <a href="#sec3-body-delta" data-jump="#sec3-body-delta">Residual Body Identity Deltas</a>
+              <span class="s4-part-note">&mdash; 100 fixed-skeleton modes</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="s4-overview-col">
+          <div class="s4-overview-head">
+            <h3 class="s4-overview-title">Localized Part Identity</h3>
+            <span class="s4-overview-total">191 components</span>
+          </div>
+          <ul class="s4-part-link-list">
+            <li>
+              <a href="#sec3-head-delta" data-jump="#sec3-head-delta">Head Identity Deltas</a>
+              <span class="s4-part-note">&mdash; 100 face (+80 teeth, +3 eyeball = 183)</span>
+            </li>
+            <li>
+              <a href="#sec3-hand-delta" data-jump="#sec3-hand-delta">Hand Identity Deltas</a>
+              <span class="s4-part-note">&mdash; 8 bilateral modes</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- GLOBAL & BODY IDENTITY -->
+      <div class="s4-group-heading">
+        <span class="s4-group-tag">Identity</span>
+        <h3>Global &amp; Body Identity (161 Total)</h3>
+      </div>
+
+      <!-- Unified Skeleton Scale Space card -->
+      <section class="s4-basis-section" id="sec3-skeleton">
+        <div class="s4-section-top">
+          <div>
+            <h4 class="s4-section-heading">
+              <span>Skeleton Scale Space</span>
+              <span class="s4-dim-badge">61 dims &middot; Two Coordinate Views</span>
+            </h4>
+            <p class="s4-section-desc">
+              The skeleton scale space consists of 61 analytical per-bone axial scale modes (<code>skel_*</code>).
+              A skeletal PCA mapping (<code>skeletal_pca_mapping</code>) re-parameterizes
+              these same 61 modes into orthogonal PCA coordinates. Both views are shown below.
+            </p>
+          </div>
+        </div>
+
+        <div class="s4-nested-subsection" id="sec3-skel-bones" data-carousel="skel_bones"></div>
+        <div class="s4-nested-subsection" id="sec3-skel-pca" data-carousel="skel_pca"></div>
+      </section>
+
+      <section class="s4-basis-section" id="sec3-body-delta" data-carousel="body_delta"></section>
+
+      <!-- LOCALIZED PART IDENTITY -->
+      <div class="s4-group-heading">
+        <span class="s4-group-tag">Identity</span>
+        <h3>Localized Part Identity (191 Total)</h3>
+      </div>
+
+      <section class="s4-basis-section" id="sec3-head-delta" data-carousel="head_delta"></section>
+      <section class="s4-basis-section" id="sec3-hand-delta" data-carousel="hand_delta"></section>
+    </section>
+
+    <!-- =====================================================================
+         SECTION 4: Real-Time Parametric Exploration
+         ===================================================================== -->
+    <section class="head-section" id="sec4" aria-labelledby="sec4-heading">
+      <div class="sec-head">
+        <h2 class="sec-title" id="sec4-heading">
+          <span class="sec-title-name">Real-Time Parametric Exploration</span>
+        </h2>
+        <p class="sec-lead">
+          Explore GNM Body live in the browser: skeleton scales, body/head/hand deltas, facial
+          expressions, and 88-joint pose.
+        </p>
+      </div>
+
+      <div id="sec4-demo-mount"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-footer-inner">
+      <div class="footer-brand">
+        <span class="nav-brand-dot" aria-hidden="true"></span>
+        <span>GNM Body &middot; Part of the GNM Ecosystem</span>
+      </div>
+      <div class="footer-links">
+        <a href="../index.html#human-models">&larr; GNM Ecosystem</a>
+        <a href="../head/index.html">GNM Head</a>
+        <a href="https://github.com/google/GNM" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <span>Apache 2.0</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Shared Navigation Script -->
+  <script src="../script.js"></script>
+
+  <!-- Three.js r134 (jsDelivr CDN with SRI), Model Data & Interactive Widget -->
+  <script
+    src="https://cdn.jsdelivr.net/npm/three@0.134.0/build/three.min.js"
+    integrity="sha384-9EQoUIJYrv09/oYhSxnw1VpLcfPw3BM9dE7+D/3wGUPeLLa7F9Z6OAoD+i/M6FK9"
+    crossorigin="anonymous"
+  ></script>
+  <script
+    src="https://cdn.jsdelivr.net/npm/three@0.134.0/examples/js/controls/OrbitControls.js"
+    integrity="sha384-aizNATw2wQruqMN04RDyo9uvO1pHrWXvhHJ8u9R8f5ws1mnKzmVJQUYeBxByY7Gs"
+    crossorigin="anonymous"
+  ></script>
+  <script src="./assets/model/gnm_body_data.js?v=4.0"></script>
+  <script src="./assets/sec4_widget.js?v=4.0"></script>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* Smooth flash highlight on overview panel jump links */
+      document.querySelectorAll('[data-jump]').forEach((a) => {
+        a.addEventListener('click', (ev) => {
+          const target = document.querySelector(a.dataset.jump);
+          if (!target) return;
+          ev.preventDefault();
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          target.classList.remove('is-flash');
+          void target.offsetWidth;
+          target.classList.add('is-flash');
+          setTimeout(() => target.classList.remove('is-flash'), 1600);
+        });
+      });
+
+      /* =====================================================================
+         0. Hero Teaser Viewport-Aware Playback
+         ===================================================================== */
+      (function initHeroTeaser() {
+        const vid = document.getElementById('hero-teaser-video');
+        if (!vid || !('IntersectionObserver' in window)) return;
+        let userPaused = false, obsPaused = false;
+        vid.addEventListener('pause', () => { if (!obsPaused) userPaused = true; });
+        vid.addEventListener('play', () => { userPaused = false; });
+        new IntersectionObserver((entries) => {
+          if (entries[0].isIntersecting) {
+            obsPaused = false;
+            if (!userPaused) vid.play().catch(() => {});
+          } else if (!vid.paused) {
+            obsPaused = true;
+            vid.pause();
+          }
+        }, { rootMargin: '150px 0px', threshold: 0.01 }).observe(vid);
+      })();
+
+      /* =====================================================================
+         1. Section 1: Synchronized 5-Video Morph Controller
+         ===================================================================== */
+      (function initSection1() {
+        const vids = Array.from(document.querySelectorAll('.s1-sync-video'));
+        if (!vids.length) return;
+        const master = vids[0];
+        const slaves = vids.slice(1);
+        let inView = true;
+
+        function sync() {
+          if (!Number.isFinite(master.duration) || master.duration <= 0) return;
+          const mt = master.currentTime;
+          for (const v of slaves) {
+            if (!Number.isFinite(v.duration) || v.duration <= 0 || v.seeking) continue;
+            if (Math.abs(v.currentTime - mt) > 0.14) v.currentTime = mt % v.duration;
+          }
+        }
+        const sec1 = document.getElementById('sec1');
+        if ('IntersectionObserver' in window && sec1) {
+          new IntersectionObserver((entries) => {
+            inView = entries[0].isIntersecting;
+            if (inView) { sync(); vids.forEach((v) => v.play().catch(() => {})); }
+            else { vids.forEach((v) => v.pause()); }
+          }, { rootMargin: '150px 0px', threshold: 0.01 }).observe(sec1);
+        }
+        function tick() { if (inView) sync(); requestAnimationFrame(tick); }
+        requestAnimationFrame(tick);
+      })();
+
+      /* =====================================================================
+         2. Section 2: Synchronized 5-Video Formulation Equation Controller
+         ===================================================================== */
+      (function initSection2() {
+        const vids = Array.from(document.querySelectorAll('.s2-sync-video'));
+        if (!vids.length) return;
+        const master = vids[vids.length - 1];
+        const followers = vids.slice(0, -1);
+        let inView = true;
+
+        function setAllTimes(t) {
+          vids.forEach((v) => {
+            if (Number.isFinite(v.duration) && v.duration > 0) {
+              v.currentTime = Math.min(Math.max(t, 0), v.duration - 0.001);
+            }
+          });
+        }
+        function playAll() {
+          if (!inView) return;
+          const t = Number.isFinite(master.currentTime) ? master.currentTime : 0;
+          followers.forEach((v) => {
+            if (Number.isFinite(v.duration) && Math.abs(v.currentTime - t) > 0.04) {
+              v.currentTime = t % v.duration;
+            }
+            v.playbackRate = 1.0;
+          });
+          master.playbackRate = 1.0;
+          Promise.all(vids.map((v) => v.play().catch(() => {})));
+        }
+        function syncNow() {
+          const dur = master.duration;
+          if (!Number.isFinite(dur) || dur <= 0) return;
+          const mt = master.currentTime;
+          for (const v of followers) {
+            if (!Number.isFinite(v.duration) || v.duration <= 0) continue;
+            let diff = v.currentTime - mt;
+            if (diff > dur * 0.5) diff -= dur;
+            if (diff < -dur * 0.5) diff += dur;
+            const absDiff = Math.abs(diff);
+            if (absDiff > 0.08) {
+              if (!v.seeking) v.currentTime = mt % v.duration;
+              v.playbackRate = 1.0;
+            } else if (absDiff > 0.015) {
+              v.playbackRate = diff > 0 ? 0.96 : 1.04;
+            } else if (v.playbackRate !== 1.0) {
+              v.playbackRate = 1.0;
+            }
+            if (inView && !master.paused && v.paused) v.play().catch(() => {});
+          }
+        }
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && inView) { setAllTimes(master.currentTime || 0); playAll(); }
+        });
+        const sec2 = document.getElementById('sec2');
+        if ('IntersectionObserver' in window && sec2) {
+          new IntersectionObserver((entries) => {
+            inView = entries[0].isIntersecting;
+            if (inView) playAll();
+            else vids.forEach((v) => v.pause());
+          }, { rootMargin: '200px 0px', threshold: 0.01 }).observe(sec2);
+        }
+        function tick() { if (inView && !master.paused) syncNow(); requestAnimationFrame(tick); }
+        requestAnimationFrame(tick);
+      })();
+
+      /* =====================================================================
+         3. Section 3: Linear Identity Basis Carousels (3 per page)
+         ===================================================================== */
+      (function initSection3() {
+        const PER_PAGE = 3;
+
+        const BONE_LABELS = [
+          { title: 'Spine Length', sub: 'Hips \u2192 Spine 3 (3 bones)', aspect: 'portrait' },
+          { title: 'Upper Thorax Height', sub: 'Spine 3 \u2192 Neck (skel_neck)', aspect: 'portrait' },
+          { title: 'Neck Length', sub: 'Neck \u2192 Head (skel_head)', aspect: 'portrait' },
+          { title: 'Shoulder Height', sub: 'Spine 3 \u2192 L/R Shoulder', aspect: 'portrait' },
+          { title: 'Shoulder Width', sub: 'Shoulder \u2192 L/R Arm', aspect: 'portrait' },
+          { title: 'Upper Arm Length', sub: 'Arm \u2192 L/R Elbow', aspect: 'portrait' },
+          { title: 'Forearm Length', sub: 'Elbow \u2192 L/R Hand', aspect: 'portrait' },
+          { title: 'Hand & Finger Length', sub: '40 hand/finger bones (L + R)', aspect: 'square' },
+          { title: 'Hip Width', sub: 'Hips \u2192 L/R Leg', aspect: 'portrait' },
+          { title: 'Thigh Length', sub: 'Leg \u2192 L/R Knee', aspect: 'portrait' },
+          { title: 'Shin Length', sub: 'Knee \u2192 L/R Foot', aspect: 'portrait' },
+          { title: 'Foot Length', sub: 'Foot \u2192 L/R ToeBase', aspect: 'portrait' },
+        ];
+
+        const CAROUSELS = {
+          skel_bones: {
+            title: 'Native Bone Scales',
+            badge: '12 groups / 61 bones',
+            desc: 'Isolated axial scaling of 12 bone groups in <code>skel_*</code> (each <code>skel_&lt;Child&gt;</code> scales <code>parent &rarr; Child</code>; paired limbs scaled symmetrically).',
+            aspect: 'portrait',
+            items: BONE_LABELS.map((b, i) => ({
+              rel: `skel_bones/bone_${String(i).padStart(3, '0')}.mp4`,
+              title: b.title,
+              sub: b.sub,
+              aspect: b.aspect,
+            })),
+          },
+          skel_pca: {
+            title: 'Correlated Skeletal PCA',
+            badge: 'Top 20 / same 61 dims',
+            desc: 'Top 20 orthogonal full-skeleton PCA modes mapped via <code>skeletal_pca_mapping</code> into the same 61 <code>skel_*</code> modes.',
+            aspect: 'portrait',
+            items: Array.from({ length: 20 }, (_, i) => ({
+              rel: `skel_pca/skel_pca_${String(i).padStart(3, '0')}.mp4`,
+              title: `Skeletal PCA ${i + 1}`,
+              sub: `mode ${String(i).padStart(2, '0')}`,
+            })),
+          },
+          body_delta: {
+            title: 'Residual Body Identity Deltas',
+            badge: 'Top 20 / 100',
+            desc: 'Top 20 body build and soft-tissue modes (<code>body_000..019</code>) with all 62 non-eye joints fixed.',
+            aspect: 'portrait',
+            items: Array.from({ length: 20 }, (_, i) => ({
+              rel: `body_delta/body_${String(i).padStart(3, '0')}.mp4`,
+              title: `Component ${i + 1}`,
+              sub: `body_${String(i).padStart(3, '0')}`,
+            })),
+          },
+          head_delta: {
+            title: 'Head Identity Deltas',
+            badge: 'Top 20 / 100 face (+80 teeth, +3 eyes)',
+            desc: 'Top 20 craniofacial modes (<code>face_000..019</code>); full head subspace also includes 80 teeth and 3 eyeball modes.',
+            aspect: 'square',
+            items: Array.from({ length: 20 }, (_, i) => ({
+              rel: `head_delta/face_${String(i).padStart(3, '0')}.mp4`,
+              title: `Component ${i + 1}`,
+              sub: `face_${String(i).padStart(3, '0')}`,
+            })),
+          },
+          hand_delta: {
+            title: 'Hand Identity Deltas',
+            badge: '8 / 8',
+            desc: 'All 8 bilateral orthogonal hand modes (<code>hand_000..007</code>) with zero joint shift.',
+            aspect: 'square',
+            items: Array.from({ length: 8 }, (_, i) => ({
+              rel: `hand_delta/hand_${String(i).padStart(3, '0')}.mp4`,
+              title: `Component ${i + 1}`,
+              sub: `hand_${String(i).padStart(3, '0')}`,
+            })),
+          },
+        };
+
+        const carousels = [];
+
+        function ensureLoaded(v) {
+          const targetSrc = v.dataset.src;
+          if (v.getAttribute('src') !== targetSrc) {
+            v.muted = true;
+            v.defaultMuted = true;
+            v.loop = true;
+            v.playsInline = true;
+            v.preload = 'auto';
+            v.setAttribute('src', targetSrc);
+            v.load();
+          }
+        }
+        function releaseVideo(v) {
+          if (!v.paused) v.pause();
+          if (v.hasAttribute('src')) {
+            v.removeAttribute('src');
+            v.preload = 'none';
+            v.load();
+          }
+        }
+        function safePlay(v) {
+          v.muted = true;
+          const attempt = () => {
+            if (v.dataset.wantPlay !== '1') return;
+            const p = v.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          };
+          if (v.readyState >= 2) attempt();
+          else { v.addEventListener('canplay', attempt, { once: true }); attempt(); }
+        }
+        function syncCarouselPlayback(c) {
+          c.pages.forEach((pageEl, pageIdx) => {
+            const isCurrent = pageIdx === c.page;
+            pageEl.querySelectorAll('video').forEach((v) => {
+              const wrap = v.closest('.s4-video-wrap');
+              if (c.inView && isCurrent) {
+                ensureLoaded(v);
+                if (v.dataset.userPaused !== '1') {
+                  v.dataset.wantPlay = '1';
+                  safePlay(v);
+                  if (wrap) wrap.classList.remove('is-paused');
+                } else {
+                  v.dataset.wantPlay = '0';
+                  if (!v.paused) v.pause();
+                  if (wrap) wrap.classList.add('is-paused');
+                }
+              } else {
+                v.dataset.wantPlay = '0';
+                releaseVideo(v);
+              }
+            });
+          });
+        }
+
+        function buildCarousel(containerEl, key) {
+          const cfg = CAROUSELS[key];
+          if (!cfg) return;
+          const total = cfg.items.length;
+          const numPages = Math.ceil(total / PER_PAGE);
+          const headingTag = containerEl.classList.contains('s4-nested-subsection') ? 'h5' : 'h4';
+
+          const top = document.createElement('div');
+          top.className = 's4-section-top';
+
+          const headerInfo = document.createElement('div');
+          headerInfo.innerHTML = `
+            <${headingTag} class="s4-section-heading">
+              <span>${cfg.title}</span>
+              <span class="s4-dim-badge">${cfg.badge}</span>
+            </${headingTag}>
+            <p class="s4-section-desc">${cfg.desc}</p>
+          `;
+          top.appendChild(headerInfo);
+
+          let prevBtn = null, nextBtn = null, indicator = null;
+          if (numPages > 1) {
+            const controls = document.createElement('div');
+            controls.className = 's4-carousel-controls';
+            controls.innerHTML = `
+              <button type="button" class="s4-nav-btn prev-btn" aria-label="Previous components">
+                <svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"></polyline></svg>
+              </button>
+              <span class="s4-page-indicator"></span>
+              <button type="button" class="s4-nav-btn next-btn" aria-label="Next components">
+                <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
+            `;
+            prevBtn = controls.querySelector('.prev-btn');
+            nextBtn = controls.querySelector('.next-btn');
+            indicator = controls.querySelector('.s4-page-indicator');
+            top.appendChild(controls);
+          }
+          containerEl.appendChild(top);
+
+          const viewport = document.createElement('div');
+          viewport.className = 's4-carousel-viewport';
+          const track = document.createElement('div');
+          track.className = 's4-carousel-track';
+
+          const pages = [];
+          for (let p = 0; p < numPages; p++) {
+            const pageEl = document.createElement('div');
+            pageEl.className = 's4-carousel-page';
+            const slice = cfg.items.slice(p * PER_PAGE, (p + 1) * PER_PAGE);
+            slice.forEach((it) => {
+              const card = document.createElement('article');
+              card.className = 's4-basis-card';
+
+              const wrap = document.createElement('div');
+              wrap.className = 's4-video-wrap ' + (it.aspect || cfg.aspect || 'portrait');
+              wrap.title = 'Click to pause / resume';
+
+              const vid = document.createElement('video');
+              vid.loop = true;
+              vid.muted = true;
+              vid.defaultMuted = true;
+              vid.playsInline = true;
+              vid.setAttribute('muted', '');
+              vid.setAttribute('playsinline', '');
+              vid.setAttribute('loop', '');
+              vid.preload = 'none';
+              vid.dataset.src = `../assets/media/body/sec3/${it.rel}`;
+
+              const icon = document.createElement('span');
+              icon.className = 's4-pause-overlay';
+              icon.setAttribute('aria-hidden', 'true');
+              icon.innerHTML = '&#10074;&#10074;';
+
+              wrap.appendChild(vid);
+              wrap.appendChild(icon);
+
+              const meta = document.createElement('div');
+              meta.className = 's4-card-meta';
+              meta.innerHTML = `<span class="s4-card-label">${it.title}</span><span class="s4-card-sub">${it.sub}</span>`;
+
+              card.appendChild(wrap);
+              card.appendChild(meta);
+
+              wrap.addEventListener('click', () => {
+                ensureLoaded(vid);
+                if (vid.paused) {
+                  vid.dataset.userPaused = '0';
+                  vid.dataset.wantPlay = '1';
+                  safePlay(vid);
+                  wrap.classList.remove('is-paused');
+                  icon.innerHTML = '&#10074;&#10074;';
+                } else {
+                  vid.dataset.userPaused = '1';
+                  vid.dataset.wantPlay = '0';
+                  vid.pause();
+                  wrap.classList.add('is-paused');
+                  icon.innerHTML = '&#9654;';
+                }
+              });
+
+              pageEl.appendChild(card);
+            });
+            track.appendChild(pageEl);
+            pages.push(pageEl);
+          }
+
+          viewport.appendChild(track);
+          containerEl.appendChild(viewport);
+
+          const dots = [];
+          if (numPages > 1) {
+            const dotsWrap = document.createElement('div');
+            dotsWrap.className = 's4-carousel-dots';
+            for (let p = 0; p < numPages; p++) {
+              const dot = document.createElement('button');
+              dot.type = 'button';
+              dot.className = 's4-dot-btn' + (p === 0 ? ' active' : '');
+              const s = p * PER_PAGE + 1;
+              const e = Math.min((p + 1) * PER_PAGE, total);
+              dot.setAttribute('aria-label', `Show components ${s}\u2013${e}`);
+              dot.addEventListener('click', () => goTo(p));
+              dotsWrap.appendChild(dot);
+              dots.push(dot);
+            }
+            containerEl.appendChild(dotsWrap);
+          }
+
+          const state = { el: containerEl, page: 0, numPages, pages, inView: false };
+          function goTo(newPage) {
+            state.page = Math.max(0, Math.min(numPages - 1, newPage));
+            track.style.transform = `translate3d(-${state.page * 100}%, 0, 0)`;
+            if (indicator) {
+              const s = state.page * PER_PAGE + 1;
+              const e = Math.min((state.page + 1) * PER_PAGE, total);
+              indicator.textContent = `${s}\u2013${e} / ${total}`;
+            }
+            if (prevBtn) prevBtn.disabled = state.page === 0;
+            if (nextBtn) nextBtn.disabled = state.page === numPages - 1;
+            dots.forEach((d, idx) => d.classList.toggle('active', idx === state.page));
+            syncCarouselPlayback(state);
+          }
+
+          if (prevBtn) prevBtn.addEventListener('click', () => goTo(state.page - 1));
+          if (nextBtn) nextBtn.addEventListener('click', () => goTo(state.page + 1));
+          containerEl.tabIndex = -1;
+          containerEl.addEventListener('keydown', (ev) => {
+            if (ev.key === 'ArrowLeft') goTo(state.page - 1);
+            if (ev.key === 'ArrowRight') goTo(state.page + 1);
+          });
+
+          goTo(0);
+          carousels.push(state);
+        }
+
+        document.querySelectorAll('[data-carousel]').forEach((el) => buildCarousel(el, el.dataset.carousel));
+
+        const observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              const c = carousels.find((item) => item.el === entry.target);
+              if (!c) return;
+              c.inView = entry.isIntersecting;
+              syncCarouselPlayback(c);
+            });
+          },
+          { rootMargin: '220px 0px', threshold: 0.01 }
+        );
+        carousels.forEach((c) => {
+          const rect = c.el.getBoundingClientRect();
+          if (rect.top < window.innerHeight + 220 && rect.bottom > -220) {
+            c.inView = true;
+            syncCarouselPlayback(c);
+          }
+          observer.observe(c.el);
+        });
+      })();
+
+      /* =====================================================================
+         4. Section 4: Mount Interactive WebGL 3D Explorer
+         ===================================================================== */
+      (function initSection4() {
+        const mountEl = document.getElementById('sec4-demo-mount');
+        if (!mountEl || !window.GNMBodyDemo || !window.GNM_BODY_DATA) return;
+
+        try {
+          window.__gnmBodyDemo = window.GNMBodyDemo.mount(mountEl, {
+            THREE: window.THREE,
+            modelData: window.GNM_BODY_DATA,
+            edgeflowUrl: './assets/model/edgeflow_body_4k.png',
+          });
+        } catch (err) {
+          console.warn('Section 4 WebGL demo unavailable:', err);
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

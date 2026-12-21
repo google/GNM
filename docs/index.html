@@ -138,13 +138,15 @@
         <div class="section-header section-header--wide">
           <h2 class="section-title" id="human-models-heading">Human Models</h2>
           <p class="section-subtitle">
-            Anatomically grounded 3D parametric statistical model of the human head engineered for
-            fine-grained, disentangled control over human face identity, expression, and
-            articulation.
+            Anatomically grounded 3D parametric statistical models of the human head and body
+            engineered for fine-grained, disentangled control over human identity, expression, and
+            articulation. The GNM Head and Body share the same API and the facial expression space,
+            while modelling the identity independently. The GNM Body is released as preview, stay
+            tuned for a unified holistic human model.
           </p>
         </div>
 
-        <div class="card-grid card-grid--1">
+        <div class="card-grid card-grid--2">
           <!-- Card: GNM Head -->
           <a class="model-card" href="./head/index.html" id="card-gnm-head">
             <div class="model-card-media model-card-media--dark">
@@ -185,6 +187,44 @@
               <p class="model-card-desc">
                 Parametric 3D statistical model of the human head with disentangled identity,
                 expression, and pose control&mdash;including articulated eyes, teeth, and tongue.
+              </p>
+            </div>
+          </a>
+
+          <!-- Card: GNM Body (preview) -->
+          <a class="model-card" href="./body/index.html" id="card-gnm-body">
+            <div class="model-card-media">
+              <div class="card-media-fallback" aria-hidden="true">
+                <svg viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="1.6">
+                  <circle cx="60" cy="24" r="10" />
+                  <path d="M40 42 Q60 36 80 42 L74 74 L60 78 L46 74 Z" />
+                  <path d="M40 42 L26 70" />
+                  <path d="M80 42 L94 70" />
+                  <path d="M51 76 L46 106" />
+                  <path d="M69 76 L74 106" />
+                </svg>
+              </div>
+              <img
+                src="./assets/media/cards/gnm-body.png"
+                alt="GNM Body parametric 3D full-body human model preview"
+                loading="lazy"
+                data-fallback
+              />
+              <span class="card-status-badge card-status-badge--live">Preview Available</span>
+            </div>
+            <div class="model-card-body">
+              <div class="model-card-title-row">
+                <h3 class="model-card-title">GNM Body (preview)</h3>
+                <span class="model-card-arrow" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M5 12h14" />
+                    <path d="m13 6 6 6-6 6" />
+                  </svg>
+                </span>
+              </div>
+              <p class="model-card-desc">
+                Unified parametric 3D full-body human model combining expressive facial geometry,
+                articulated hands, and natural body shape and pose.
               </p>
             </div>
           </a>
