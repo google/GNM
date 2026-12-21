@@ -12,6 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import subprocess
+import sys
+from unittest import mock
+
 from absl.testing import absltest
 from absl.testing import parameterized
 from gnm.prediction.fitter import camera as camera_module
@@ -30,6 +35,58 @@ import numpy as np
 
 
 class ConvexHullTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ('line', np.array([[0., 0., 0.], [1., 0., 0.],
+                         [2., 0., 0.], [3., 0., 0.]]), 3, [0, 3, 1]),
+      ('cube', np.array(list(np.ndindex(2, 2, 2))), 4, [0, 7, 1, 2]),
+      ('large_tied_cube', np.tile(list(np.ndindex(2, 2, 2)), (129, 1)),
+       4, [0, 7, 1, 2]),
+      ('large_coincident', np.zeros((1025, 3)), 4, [0, 0, 0, 0]),
+      ('all_points', np.eye(3), 3, [0, 1, 2]),
+      ('one_point', np.zeros((1025, 3)), 1, [0]),
+  )
+  def test_furthest_point_sample_preserves_greedy_tie_order(
+      self, points, count, expected
+  ):
+    selected = convex_hull._furthest_point_sample(points, count)
+    self.assertEqual(selected.dtype, np.int32)
+    np.testing.assert_array_equal(selected, expected)
+
+  def test_furthest_point_sample_bounds_distance_allocations(self):
+    points = np.random.default_rng(0).normal(size=(2048, 3)).astype(np.float32)
+    with mock.patch.object(
+        convex_hull.spatial.distance, 'cdist',
+        wraps=convex_hull.spatial.distance.cdist,
+    ) as observed_cdist:
+      selected = convex_hull._furthest_point_sample(points, 400)
+    self.assertEqual(selected.shape, (400,))
+    self.assertTrue(np.all((selected >= 0) & (selected < len(points))))
+    # Observe real SciPy calls: a full 2048x2048 float64 matrix is 32 MiB.
+    for call in observed_cdist.call_args_list:
+      rows, columns = len(call.args[0]), len(call.args[1])
+      self.assertLessEqual(rows * columns * 8, 8 * 1024**2)
+
+  def test_furthest_point_sample_peak_memory_in_fresh_process(self):
+    script = """
+import json
+import tracemalloc
+import numpy as np
+from gnm.prediction.fitter.losses import convex_hull
+points = np.random.default_rng(0).normal(size=(2048, 3)).astype(np.float32)
+tracemalloc.start()
+selected = convex_hull._furthest_point_sample(points, 400)
+peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+print(json.dumps({'peak': peak, 'count': len(selected)}))
+"""
+    completed = subprocess.run(
+        [sys.executable, '-c', script], check=True, capture_output=True,
+        text=True, timeout=30,
+    )
+    result = json.loads(completed.stdout)
+    self.assertEqual(result['count'], 400)
+    self.assertLess(result['peak'], 8 * 1024**2)
 
   def setUp(self) -> None:
     super().setUp()
