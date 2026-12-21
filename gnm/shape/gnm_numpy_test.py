@@ -850,8 +850,13 @@ class GNMNumpyTest(parameterized.TestCase):
 
       pose_correctives = gnm.compute_pose_correctives(case['rotations'])
 
+      # The float32 frame conversion and sum over all joint rotations can
+      # accumulate several rounding errors relative to the float64 reference.
       np.testing.assert_allclose(
-          pose_correctives, case['expected_pose_correctives'], atol=1e-6
+          pose_correctives,
+          case['expected_pose_correctives'],
+          rtol=1e-5,
+          atol=1e-6,
       )
 
   @parameterized.product(
