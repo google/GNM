@@ -126,21 +126,6 @@ def get_group_subsets_test_cases():
   return cases
 
 
-def get_eye_test_cases():
-  cases = []
-  for version in _MAINTAINED_MAJOR_GNM_VERSIONS:
-    for variant in ['head', 'body']:
-      if variant == 'head':
-        joints = ['left_eye', 'right_eye']
-      elif variant == 'body':
-        joints = ['L_Eye', 'R_Eye']
-      else:
-        continue
-      for joint in joints:
-        cases.append(dict(version=version, variant=variant, joint_name=joint))
-  return cases
-
-
 class GNMNumpyTest(parameterized.TestCase):
   gnms: gnm_test_utils.LazyGNMDict[gnm_numpy.GNM]
 
