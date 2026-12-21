@@ -88,6 +88,16 @@ def get_pose_correctives_test_cases(gnm_np: gnm_numpy.GNM):
   no_correctives = np.zeros([gnm_np.num_vertices, 3])
 
   rotation_matrices = _Rotation.from_rotvec(rotations).as_matrix()
+  if (
+      gnm_np.rotation_frame
+      is gnm_data_schema.JointRotationFrame.BONE_ALIGNED
+  ):
+    orientations = np.asarray(
+        gnm_np.bone_aligned_template_joint_orientations, dtype=np.float64
+    )
+    rotation_matrices = (
+        orientations @ rotation_matrices @ np.swapaxes(orientations, -1, -2)
+    )
 
   test_cases = [{
       'pose_correctives_regressor': None,
@@ -209,6 +219,16 @@ class GNMNumpyTest(parameterized.TestCase):
 
     # Build a matching rotation matrix to the one GNM should be using.
     r_matrix = transformations.rotation_matrix(angle, direction)
+    if (
+        gnm_np.rotation_frame
+        is gnm_data_schema.JointRotationFrame.BONE_ALIGNED
+    ):
+      root_orientation = np.asarray(
+          gnm_np.bone_aligned_template_joint_orientations[0], dtype=np.float64
+      )
+      r_matrix[:3, :3] = (
+          root_orientation @ r_matrix[:3, :3] @ root_orientation.T
+      )
 
     # Determine location of the root joint.
     root_joint = gnm_np.joint_positions_bind_pose(kwargs['identity'])[0]
