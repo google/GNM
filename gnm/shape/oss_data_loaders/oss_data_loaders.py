@@ -25,8 +25,9 @@ https://github.com/google/GNM.
 import http.client
 import importlib
 import os
-import tempfile
+import secrets
 from typing import Any
+from typing import BinaryIO
 import urllib.request
 
 from absl import logging
@@ -39,6 +40,7 @@ DEFAULT_HF_REPO = 'google/gnm-{major}'
 DEFAULT_HF_CDN_BASE_URL = (
     'https://huggingface.co/google/gnm-{major}/resolve/main'
 )
+_MAX_TEMP_FILE_ATTEMPTS = 100
 
 
 def get_default_gnm_cache_dir() -> epath.Path:
@@ -57,12 +59,12 @@ def _download_file(
 ) -> epath.Path:
   """Downloads a remote file via HTTP/HTTPS to a destination path atomically.
 
-  The payload is streamed into a uniquely named temporary file that `tempfile`
-  creates exclusively (`O_CREAT | O_EXCL`, mode 0600) next to `destination`, so
-  a pre-planted file or symlink at a guessable path is never followed or
-  truncated. The temporary file is only moved onto `destination` once the full
-  body (as advertised by `Content-Length`, when present) has been received, so
-  a truncated download is never promoted into the cache.
+  The payload is streamed into a randomly named temporary file created
+  exclusively (`O_CREAT | O_EXCL`, permissions from the umask) next to
+  `destination`, so a pre-planted file or symlink at a guessable path is never
+  followed or truncated. The temporary file is only moved onto `destination`
+  once the full body (as advertised by `Content-Length`, when present) has been
+  received, so a truncated download is never promoted into the cache.
 
   Args:
     url: Remote HTTP/HTTPS URL to fetch.
@@ -84,33 +86,10 @@ def _download_file(
   )
   temp_destination: epath.Path | None = None
   try:
-    with (
-        urllib.request.urlopen(req, timeout=timeout) as response,
-        tempfile.NamedTemporaryFile(
-            mode='wb',
-            dir=str(destination.parent),
-            prefix=f'.{destination.name}.',
-            suffix='.tmp',
-            delete=False,
-        ) as out_f,
-    ):
-      temp_destination = epath.Path(out_f.name)
-      bytes_read = 0
-      while True:
-        chunk = response.read(64 * 1024)
-        if not chunk:
-          break
-        out_f.write(chunk)
-        bytes_read += len(chunk)
-
-      headers = getattr(response, 'headers', None)
-      content_length_header = (
-          headers.get('Content-Length') if headers is not None else None
-      )
-      if content_length_header is not None:
-        expected_length = int(content_length_header)
-        if bytes_read != expected_length:
-          raise http.client.IncompleteRead(b'', expected_length - bytes_read)
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+      temp_destination, out_f = _create_exclusive_temp_file(destination)
+      with out_f:
+        _copy_response_body(response, out_f)
   except BaseException:
     if temp_destination is not None and temp_destination.exists():
       temp_destination.unlink()
@@ -118,6 +97,64 @@ def _download_file(
 
   temp_destination.replace(destination)
   return destination
+
+
+def _create_exclusive_temp_file(
+    destination: epath.Path,
+) -> tuple[epath.Path, BinaryIO]:
+  """Exclusively creates a randomly named temp file beside `destination`.
+
+  Unlike `tempfile.NamedTemporaryFile`, which always uses mode 0600, the file
+  is created with mode 0666 filtered by the process umask, so the cached model
+  ends up with the same permissions as any other file the user creates (e.g.
+  0644 under umask 022, 0664 for a group-shared cache under umask 002). This
+  keeps caches shared through `GNM_CACHE_DIR` / `XDG_CACHE_HOME` readable.
+  `O_CREAT | O_EXCL` makes creation fail instead of following or truncating a
+  pre-existing file or symlink at the chosen path.
+
+  Args:
+    destination: Final destination path; the temp file is created in its
+      parent directory.
+
+  Returns:
+    Tuple of the temp file path and a binary file object open for writing.
+
+  Raises:
+    FileExistsError: If no unused temp file name could be found.
+  """
+  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+  for _ in range(_MAX_TEMP_FILE_ATTEMPTS):
+    temp_path = destination.parent / (
+        f'.{destination.name}.{secrets.token_hex(8)}.tmp'
+    )
+    try:
+      fd = os.open(temp_path, flags, 0o666)
+    except FileExistsError:
+      continue
+    return temp_path, os.fdopen(fd, 'wb')
+  raise FileExistsError(
+      f'Could not create a unique temporary file next to {destination}.'
+  )
+
+
+def _copy_response_body(response: Any, out_f: BinaryIO) -> None:
+  """Streams `response` into `out_f`, checking `Content-Length` if present."""
+  bytes_read = 0
+  while True:
+    chunk = response.read(64 * 1024)
+    if not chunk:
+      break
+    out_f.write(chunk)
+    bytes_read += len(chunk)
+
+  headers = getattr(response, 'headers', None)
+  content_length_header = (
+      headers.get('Content-Length') if headers is not None else None
+  )
+  if content_length_header is not None:
+    expected_length = int(content_length_header)
+    if bytes_read != expected_length:
+      raise http.client.IncompleteRead(b'', expected_length - bytes_read)
 
 
 def _resolve_remote_model_file(

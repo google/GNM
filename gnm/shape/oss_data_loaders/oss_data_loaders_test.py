@@ -23,6 +23,7 @@ import email.message
 import http.client
 import io
 import os
+import stat
 from typing import Any
 from unittest import mock
 import urllib.error
@@ -164,6 +165,25 @@ class OSSDataLoadersTest(parameterized.TestCase):
         p.name for p in self.temp_dir.iterdir() if p.name.endswith('.tmp')
     )
     self.assertEmpty(leftover)
+
+  def test_download_file_permissions_follow_umask(self):
+    if os.name == 'nt':
+      self.skipTest('POSIX permission bits are not meaningful on Windows.')
+    url = 'https://huggingface.co/google/gnm-v3/resolve/main/v3_0/gnm_head.npz'
+    for umask, expected_mode in ((0o022, 0o644), (0o002, 0o664)):
+      with self.subTest(umask=oct(umask)):
+        dest_path = self.temp_dir / f'umask_{umask:03o}' / 'gnm_head.npz'
+        old_umask = os.umask(umask)
+        try:
+          with mock.patch.object(
+              urllib.request,
+              'urlopen',
+              return_value=io.BytesIO(self.dummy_npz_bytes),
+          ):
+            oss_data_loaders._download_file(url, dest_path)
+        finally:
+          os.umask(old_umask)
+        self.assertEqual(stat.S_IMODE(dest_path.stat().st_mode), expected_mode)
 
   def test_download_file_truncated_response_is_not_cached(self):
     dest_path = self.temp_dir / 'truncated_model.npz'
