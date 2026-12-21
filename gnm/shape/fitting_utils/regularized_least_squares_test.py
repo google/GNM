@@ -75,5 +75,33 @@ class RegularizedLeastSquaresTest(parameterized.TestCase):
     np.testing.assert_allclose(actual_solution, expected_solution)
 
 
+  @parameterized.parameters(
+      list(itertools.product([False, True], [False, True], [0.0, 1e-14]))
+  )
+  def test_solver_preserves_small_modes(self, tall, multiple_targets, weight):
+    """Checks ridge solutions without squaring the system's condition number."""
+    diagonal = np.array([1.0, 1e-4, 1e-6, 1e-8])
+    array = np.diag(diagonal)
+    if tall:
+      array = np.concatenate([array, np.zeros((2, 4))])
+    coefficients = np.array([1.0, -2.0, 3.0, -4.0])
+    if multiple_targets:
+      coefficients = np.stack([coefficients, -2.0 * coefficients], axis=1)
+    target = array @ coefficients
+
+    # Each diagonal mode minimizes a scalar ridge objective independently.
+    factors = diagonal**2 / (diagonal**2 + weight + 1e-16)
+    if multiple_targets:
+      factors = factors[:, None]
+    expected = factors * coefficients
+    solver = regularized_least_squares.RegularizedLeastSquares(array, weight)
+
+    np.testing.assert_allclose(solver.solve(target), expected, rtol=1e-10)
+    np.testing.assert_allclose(
+        _regularized_least_squares(array, target, weight)[0], expected,
+        rtol=1e-10,
+    )
+
+
 if __name__ == "__main__":
   absltest.main()

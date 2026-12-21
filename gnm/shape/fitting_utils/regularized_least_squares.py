@@ -107,10 +107,8 @@ class RegularizedLeastSquares:
         [left_hand_side_data_term, left_hand_side_regularization_term]
     )
 
-    # Compute the pseudo-inverse of the left-hand side.
-    self._left_hand_side = (
-        np.linalg.pinv(left_hand_side.T @ left_hand_side) @ left_hand_side.T
-    )
+    # Avoid squaring the condition number through the normal equations.
+    self._left_hand_side = np.linalg.pinv(left_hand_side)
 
   def solve(
       self, right_hand_side_data_term: npt.NDArray[np.floating]
