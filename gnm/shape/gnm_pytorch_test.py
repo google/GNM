@@ -403,6 +403,10 @@ class GNMPytorchTest(parameterized.TestCase):
         pass
       elif val is None:
         pass
+      elif key == 'deformation_rig' and isinstance(
+          val, gnm_deformation_rig.DeformationRig
+      ):
+        self.assertIsInstance(val.skinning_weights, np.ndarray)
       else:
         self.fail(f'Unexpected type {type(val)} for key {key}')
 

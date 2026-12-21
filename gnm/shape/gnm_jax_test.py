@@ -20,6 +20,7 @@ from typing import Any
 from absl.testing import absltest
 from absl.testing import parameterized
 from gnm.shape import gnm_data_schema
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_jax
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_test_utils
@@ -29,9 +30,10 @@ import jax.numpy as jnp
 import jaxtyping as jt
 import numpy as np
 
-_SUPPORTED_VARIANTS = frozenset([
+# Shards must enumerate the same variant for each parameterized test index.
+_SUPPORTED_VARIANTS = (
     gnm_jax.GNMVariant.HEAD,
-])
+)
 
 _MAINTAINED_MAJOR_GNM_VERSIONS = gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS
 _MAJOR_VERSION_TO_VARIANTS_MAP = gnm_test_catalog.MAJOR_VERSION_TO_VARIANTS_MAP
@@ -420,6 +422,10 @@ class GNMJaxTest(parameterized.TestCase):
         pass
       elif val is None:
         pass
+      elif key == 'deformation_rig' and isinstance(
+          val, gnm_deformation_rig.DeformationRig
+      ):
+        self.assertIsInstance(val.skinning_weights, np.ndarray)
       else:
         self.fail(f'Unexpected type {type(val)} for key {key}')
 

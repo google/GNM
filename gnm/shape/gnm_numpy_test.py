@@ -26,6 +26,7 @@ import time
 from absl.testing import absltest
 from absl.testing import parameterized
 from gnm.shape import gnm_data_schema
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_test_utils
 from gnm.shape import gnm_udim
@@ -36,15 +37,16 @@ from scipy.spatial import transform as transform_module
 import trimesh
 from trimesh import transformations
 
-_GEOMETRY_ONLY_VARIANTS = frozenset([
+# Shards must enumerate the same variant for each parameterized test index.
+_GEOMETRY_ONLY_VARIANTS = (
     gnm_numpy.GNMVariant.HEAD,
-])
+)
 
 # The UDIM tile assignment must hold on every variant, not only on the ones
 # the rest of this file exercises, so the UDIM tests also cover these.
-_UDIM_ONLY_VARIANTS = frozenset([
-])
-_ALL_SUPPORTED_VARIANTS = _GEOMETRY_ONLY_VARIANTS | _UDIM_ONLY_VARIANTS
+_UDIM_ONLY_VARIANTS = (
+)
+_ALL_SUPPORTED_VARIANTS = _GEOMETRY_ONLY_VARIANTS + _UDIM_ONLY_VARIANTS
 
 _Rotation = transform_module.Rotation
 
@@ -1071,6 +1073,10 @@ class GNMNumpyTest(parameterized.TestCase):
         pass
       elif val is None:
         pass
+      elif key == 'deformation_rig' and isinstance(
+          val, gnm_deformation_rig.DeformationRig
+      ):
+        self.assertIsInstance(val.skinning_weights, np.ndarray)
       else:
         self.fail(f'Unexpected type {type(val)} for key {key}')
 

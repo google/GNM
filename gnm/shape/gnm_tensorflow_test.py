@@ -22,6 +22,7 @@ from typing import Any
 from absl.testing import absltest
 from absl.testing import parameterized
 from gnm.shape import gnm_data_schema
+from gnm.shape import gnm_deformation_rig
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_tensorflow
 from gnm.shape import gnm_test_utils
@@ -458,6 +459,10 @@ class GNMTensorflowTest(parameterized.TestCase):
         pass
       elif val is None:
         pass
+      elif key == 'deformation_rig' and isinstance(
+          val, gnm_deformation_rig.DeformationRig
+      ):
+        self.assertIsInstance(val.skinning_weights, np.ndarray)
       else:
         self.fail(f'Unexpected type {type(val)} for key {key}')
 
