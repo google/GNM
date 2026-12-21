@@ -713,6 +713,24 @@ class RotationFrameConversionTest(parameterized.TestCase):
         np.asarray(recovered_bone), bone_aligned_numpy, atol=1e-6
     )
 
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_default_placeholder_conversions_are_identity(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = placeholder_class.from_placeholder(major_version=_TEST_MAJOR_VERSION)
+    rotations_numpy = np.array([[0.25, -0.35, 0.45]], dtype=np.float32)
+    rotations = gnm.xnp.asarray(rotations_numpy, dtype=gnm.xnp.float32)
+
+    world_aligned = gnm.bone_aligned_to_world_aligned_rotations(rotations)
+    bone_aligned = gnm.world_aligned_to_bone_aligned_rotations(rotations)
+
+    np.testing.assert_allclose(
+        np.asarray(world_aligned), rotations_numpy, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        np.asarray(bone_aligned), rotations_numpy, atol=1e-6
+    )
+
   def test_tensorflow_casts_orientations_to_input_dtype(self):
     gnm = _make_oriented_placeholder(
         _PlaceholderTensorFlowGNM, _hand_calculated_orientations()

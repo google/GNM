@@ -96,6 +96,25 @@ class GNMTestingFactoryMethodsMixinTest(absltest.TestCase):
     )
     self.assertEqual(gnm.model_data['joint_names'], ['joint1'])
 
+  def test_from_placeholder_defaults_orientations_to_identity(self):
+    major_version = gnm_specs.GNMMajorVersion(
+        gnm_test_catalog.MAINTAINED_MAJOR_VERSIONS[-1].removeprefix('v')
+    )
+    gnm = _PlaceholderGNM.from_placeholder(major_version=major_version)
+    orientations = gnm.model_data['bone_aligned_template_joint_orientations']
+    expected = np.eye(3, dtype=np.float32)[None]
+
+    self.assertEqual(orientations.shape, (1, 3, 3))
+    self.assertEqual(orientations.dtype, np.float32)
+    np.testing.assert_array_equal(orientations, expected)
+
+    orientations[0, 0, 0] = 42.0
+    other_gnm = _PlaceholderGNM.from_placeholder(major_version=major_version)
+    np.testing.assert_array_equal(
+        other_gnm.model_data['bone_aligned_template_joint_orientations'],
+        expected,
+    )
+
 
 if __name__ == '__main__':
   absltest.main()

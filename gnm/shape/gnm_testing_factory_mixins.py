@@ -78,9 +78,9 @@ class GNMTestingFactoryMethodsMixin:
         'mirror_indices': np.array([0], dtype=np.int32),
         'joint_regressor': np.zeros((1, 1), dtype=np.float32),
         'pose_correctives_regressor': np.zeros((9, 3), dtype=np.float32),
-        'bone_aligned_template_joint_orientations': np.zeros(
-            (1, 3, 3), dtype=np.float32
-        ),
+        'bone_aligned_template_joint_orientations': np.eye(
+            3, dtype=np.float32
+        )[None],
         'rotation_frame': gnm_data_schema.JointRotationFrame.WORLD_ALIGNED,
         'vertex_groups': np.zeros((1, 1), dtype=np.float32),
         'vertex_group_names': ['group1'],
