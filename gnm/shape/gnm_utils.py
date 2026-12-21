@@ -67,6 +67,8 @@ _BASIS_REGION_VERTEX_GROUP_MAP = {
 }
 
 _TONGUE_MEAN_NAME = 'tongue_mean'
+_SKELETAL_REGION_NAME = 'skel'
+_SKELETAL_COMPONENT_PREFIX = f'{_SKELETAL_REGION_NAME}_'
 
 
 # gnm_utils supports only the following variants.
@@ -143,25 +145,54 @@ def components_names(
   return get_gnm_attribute(gnm, attribute_name)
 
 
+def _region_name_from_component_name(component_name: str) -> str:
+  """Returns the region name for a single basis component name."""
+  if component_name.startswith(_SKELETAL_COMPONENT_PREFIX):
+    return _SKELETAL_REGION_NAME
+  return '_'.join(component_name.split('_')[:-1])
+
+
 def region_names_from_components_names(names: Sequence[str]) -> Sequence[str]:
-  """Returns the names of the basis regions keeping the components order."""
-  regions_names = ['_'.join(n.split('_')[:-1]) for n in names]
-  _, indices = np.unique(regions_names, return_index=True)
-  return [regions_names[i] for i in np.sort(indices)]
+  """Returns the unique basis region names in order of first appearance.
+
+  Component names starting with `'skel_'` map to the `'skel'` region; all other
+  names map to the prefix before their final `'_'` token.
+
+  Args:
+    names: Basis component names.
+
+  Returns:
+    Unique region names ordered by their first occurrence in `names`.
+  """
+  return list(
+      dict.fromkeys(_region_name_from_component_name(name) for name in names)
+  )
 
 
 def region_to_component_indices_map(
     basis_type: BasisType, gnm: gnm_numpy.GNM
 ) -> Mapping[str, np.ndarray]:
-  """Return a map from basis region name to component indices."""
-  names = components_names(basis_type, gnm)
-  region_names = region_names_from_components_names(names)
+  """Returns a map from basis region name to component indices.
 
-  region_indices_map = {}
-  for r in region_names:
-    indices = [index for index, name in enumerate(names) if name.startswith(r)]
-    region_indices_map[r] = np.array(indices, dtype=np.int32)
-  return region_indices_map
+  Each component is assigned exclusively to the region derived from its own
+  name.
+
+  Args:
+    basis_type: Whether to inspect the identity or expression basis.
+    gnm: The GNM model instance.
+
+  Returns:
+    Mapping from region name to a 1-D int32 array of component indices.
+  """
+  names = components_names(basis_type, gnm)
+  region_to_indices: dict[str, list[int]] = {}
+  for index, name in enumerate(names):
+    region_name = _region_name_from_component_name(name)
+    region_to_indices.setdefault(region_name, []).append(index)
+  return {
+      region_name: np.array(indices, dtype=np.int32)
+      for region_name, indices in region_to_indices.items()
+  }
 
 
 def convert_coefficients(

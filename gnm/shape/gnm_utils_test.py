@@ -16,12 +16,15 @@
 
 # pylint: disable=protected-access
 
+from collections.abc import Sequence
 import functools
+import math
 
 from absl.testing import absltest
 from absl.testing import parameterized
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_test_utils
+from gnm.shape import gnm_testing_factory_mixins
 from gnm.shape import gnm_utils
 from gnm.shape.data.versions import gnm_test_catalog
 import numpy as np
@@ -604,6 +607,227 @@ class GNMUtilsMethodsTest(BaseGNMUtilsTest):
     )
 
     self.assertEqual(scaling_matrix.dtype, np.float32)
+
+
+class _PlaceholderGNM(
+    gnm_testing_factory_mixins.GNMTestingFactoryMethodsMixin,
+    gnm_numpy.GNM,
+):
+  """NumPy GNM subclass with testing factory methods."""
+
+
+def _make_placeholder_with_names(
+    *,
+    identity_names: Sequence[str] = ('id_000',),
+    expression_names: Sequence[str] = ('exp_000',),
+) -> _PlaceholderGNM:
+  """Builds a head placeholder GNM with the given basis component names."""
+  identity_dimension = len(identity_names)
+  expression_dimension = len(expression_names)
+  return _PlaceholderGNM.from_placeholder(
+      identity_names=list(identity_names),
+      expression_names=list(expression_names),
+      vertex_identity_basis=np.arange(
+          identity_dimension * 3, dtype=np.float32
+      ).reshape(identity_dimension, 1, 3),
+      joint_identity_basis=np.zeros(
+          (identity_dimension, 1, 3), dtype=np.float32
+      ),
+      expression_basis=np.arange(
+          expression_dimension * 3, dtype=np.float32
+      ).reshape(expression_dimension, 1, 3),
+  )
+
+
+_SKELETAL_IDENTITY_NAMES = (
+    'skel_spine_1',
+    'skel_left_arm',
+    'skel_right_hand_thumb_1',
+    'skel_000',
+    'body_000',
+    'body_001',
+    'body_upper_000',
+    'face_000',
+    'face_001',
+)
+
+
+class GNMUtilsIdentityRegionsTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      dict(
+          testcase_name='skeletal_and_prefix_sharing',
+          component_names=(
+              'skel_neck',
+              'skel_spine_1',
+              'skel_left_arm',
+              'skel_right_hand_thumb_1',
+              'body_000',
+              'body_upper_000',
+              'face_000',
+          ),
+          expected_regions=['skel', 'body', 'body_upper', 'face'],
+      ),
+      dict(
+          testcase_name='interleaved_preserves_first_appearance',
+          component_names=(
+              'body_000',
+              'skel_left_arm',
+              'face_000',
+              'skel_right_leg',
+              'body_001',
+          ),
+          expected_regions=['body', 'skel', 'face'],
+      ),
+      dict(
+          testcase_name='empty',
+          component_names=(),
+          expected_regions=[],
+      ),
+  )
+  def test_region_names_from_components_names_returns_ordered_unique_regions(
+      self,
+      component_names: Sequence[str],
+      expected_regions: Sequence[str],
+  ):
+    self.assertEqual(
+        gnm_utils.region_names_from_components_names(component_names),
+        expected_regions,
+    )
+
+  def test_skeletal_identity_regions_have_ordered_disjoint_indices_and_dims(
+      self,
+  ):
+    gnm = _make_placeholder_with_names(identity_names=_SKELETAL_IDENTITY_NAMES)
+
+    expected_order = ['skel', 'body', 'body_upper', 'face']
+    self.assertEqual(gnm_utils.identity_region_names(gnm), expected_order)
+
+    region_indices = gnm_utils.identity_regions_indices(gnm)
+    self.assertEqual(list(region_indices.keys()), expected_order)
+    expected_indices = {
+        'skel': np.array([0, 1, 2, 3], dtype=np.int32),
+        'body': np.array([4, 5], dtype=np.int32),
+        'body_upper': np.array([6], dtype=np.int32),
+        'face': np.array([7, 8], dtype=np.int32),
+    }
+    for region_name, expected in expected_indices.items():
+      np.testing.assert_array_equal(region_indices[region_name], expected)
+      self.assertEqual(region_indices[region_name].dtype, np.int32)
+
+    all_indices = np.concatenate(list(region_indices.values()))
+    self.assertLen(all_indices, gnm.identity_dim)
+    np.testing.assert_array_equal(
+        np.sort(all_indices), np.arange(gnm.identity_dim, dtype=np.int32)
+    )
+
+    region_dims = gnm_utils.identity_regions_dims(gnm)
+    self.assertEqual(
+        region_dims,
+        {'skel': 4, 'body': 2, 'body_upper': 1, 'face': 2},
+    )
+    self.assertEqual(sum(region_dims.values()), gnm.identity_dim)
+
+  @parameterized.named_parameters(
+      dict(testcase_name='unbatched', batch_shape=()),
+      dict(testcase_name='batch_1d', batch_shape=(3,)),
+      dict(testcase_name='batch_2d', batch_shape=(2, 3)),
+  )
+  def test_skeletal_identity_split_recombines_to_original_parameters(
+      self, batch_shape: tuple[int, ...]
+  ):
+    gnm = _make_placeholder_with_names(identity_names=_SKELETAL_IDENTITY_NAMES)
+    total_elements = math.prod(batch_shape) * gnm.identity_dim
+    identity = np.arange(total_elements, dtype=np.float32).reshape(
+        *batch_shape, gnm.identity_dim
+    )
+
+    regions = gnm_utils.identity_to_regions(identity, gnm)
+    self.assertEqual(
+        list(regions.keys()), ['skel', 'body', 'body_upper', 'face']
+    )
+    np.testing.assert_array_equal(regions['skel'], identity[..., :4])
+    np.testing.assert_array_equal(regions['body'], identity[..., 4:6])
+    np.testing.assert_array_equal(regions['body_upper'], identity[..., 6:7])
+    np.testing.assert_array_equal(regions['face'], identity[..., 7:9])
+
+    recombined = gnm_utils.regions_to_identity(regions, gnm)
+    np.testing.assert_array_equal(recombined, identity)
+
+  @parameterized.named_parameters(
+      dict(testcase_name='unbatched', batch_shape=()),
+      dict(testcase_name='batch_1d', batch_shape=(3,)),
+      dict(testcase_name='batch_2d', batch_shape=(2, 3)),
+  )
+  def test_skeletal_identity_sum_of_single_regions_matches_original(
+      self, batch_shape: tuple[int, ...]
+  ):
+    gnm = _make_placeholder_with_names(identity_names=_SKELETAL_IDENTITY_NAMES)
+    total_elements = math.prod(batch_shape) * gnm.identity_dim
+    identity = np.arange(total_elements, dtype=np.float32).reshape(
+        *batch_shape, gnm.identity_dim
+    )
+
+    regions = gnm_utils.identity_to_regions(identity, gnm)
+    single_region_identities = [
+        gnm_utils.regions_to_identity({region_name: region_coefficients}, gnm)
+        for region_name, region_coefficients in regions.items()
+    ]
+    reconstructed = np.sum(single_region_identities, axis=0)
+    np.testing.assert_array_equal(reconstructed, identity)
+
+  def test_skeletal_region_identity_components_match_basis_slices(self):
+    gnm = _make_placeholder_with_names(identity_names=_SKELETAL_IDENTITY_NAMES)
+    components = gnm_utils.region_identity_components(gnm)
+
+    self.assertEqual(
+        list(components.keys()), ['skel', 'body', 'body_upper', 'face']
+    )
+    np.testing.assert_array_equal(
+        components['skel'], gnm.vertex_identity_basis[:4]
+    )
+    np.testing.assert_array_equal(
+        components['body'], gnm.vertex_identity_basis[4:6]
+    )
+    np.testing.assert_array_equal(
+        components['body_upper'], gnm.vertex_identity_basis[6:7]
+    )
+    np.testing.assert_array_equal(
+        components['face'], gnm.vertex_identity_basis[7:9]
+    )
+
+  def test_expression_regions_do_not_prefix_match(self):
+    gnm = _make_placeholder_with_names(
+        expression_names=(
+            'jaw_drop',
+            'jaw_sideways_l',
+            'jaw_sideways_r',
+            'jaw_thrust',
+        )
+    )
+
+    self.assertEqual(
+        gnm_utils.expression_region_names(gnm), ['jaw', 'jaw_sideways']
+    )
+    region_indices = gnm_utils.expression_regions_indices(gnm)
+    np.testing.assert_array_equal(
+        region_indices['jaw'], np.array([0, 3], dtype=np.int32)
+    )
+    np.testing.assert_array_equal(
+        region_indices['jaw_sideways'], np.array([1, 2], dtype=np.int32)
+    )
+
+    expression = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+    regions = gnm_utils.expression_to_regions(expression, gnm)
+    np.testing.assert_array_equal(
+        regions['jaw'], np.array([1.0, 4.0], dtype=np.float32)
+    )
+    np.testing.assert_array_equal(
+        regions['jaw_sideways'], np.array([2.0, 3.0], dtype=np.float32)
+    )
+    np.testing.assert_array_equal(
+        gnm_utils.regions_to_expression(regions, gnm), expression
+    )
 
 
 if __name__ == '__main__':
