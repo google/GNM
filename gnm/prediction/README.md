@@ -67,6 +67,44 @@ The pipeline runs in four stages:
   parameters are not uniquely identifying. They are intended for 3D
   reconstruction, fitting, and animation, not for identifying individuals.
 
+  ## Hardware Budgets & Performance Notes
+
+Benchmark figures below were collected on a 12-core Linux x86_64 machine with an NVIDIA L4 (23,034 MiB VRAM) on Python 3.12.3 (see [#391](https://github.com/google/GNM/issues/391)).
+
+### CPU vs. CUDA JAX (`FirstOrderFitter`)
+Installing `google-gnm[predict-all]` resolves CPU JAX by default even on CUDA machines. On CPU, `FirstOrderFitter` with `presets.single_image_preset()` takes ~2.1 minutes per photo. If you have an NVIDIA GPU, install `jax[cuda12]` as well:
+
+```bash
+uv pip install "google-gnm[predict-all] @ git+[https://github.com/google/GNM.git](https://github.com/google/GNM.git)" "jax[cuda12]"
+```
+
+| Backend | `image_01.jpg` (cold, incl. JIT) | `image_02.jpg` (warm) | Venv size | Peak host RSS |
+| :--- | :--- | :--- | :--- | :--- |
+| CPU (`jax` 0.12.1) | 125.78 s | 125.89 s | ~3.4 GiB | ~11.1 GiB |
+| CUDA (`jax[cuda12]`) | 30.95 s (4.1× faster) | 17.93 s (7.0× faster) | ~8.8 GiB | ~11.6 GiB |
+
+* VRAM footprint is small: ~518 MiB after model load and ~794 MiB after fitting (~1,074 MiB with GPU Mitsuba).
+* With CUDA JAX, warm end-to-end latency drops from ~139.5–141.9 s to ~30.6–30.9 s, of which ~13.0–13.3 s is the CPU TFLite pre-pipeline (`GLR vit_large` + `GMR`).
+
+### Model Choice: `edge_xxs` vs. `vit_large` (GLR, CPU)
+On the bundled 384×480 single-image examples (729 landmarks, identical ROIs):
+
+| Model | Download size | Warm 3× median (`image_01.jpg`) | `IterativeDetector` latency | Predicted median sigma |
+| :--- | :--- | :--- | :--- | :--- |
+| `edge_xxs` | 33.4 MB | 131.4 ms | 250.9–402.3 ms | 1.60–2.16 px |
+| `vit_large` | 1,587.7 MB | 10,473.3 ms | 20,587.0–21,131.9 ms | 0.83–1.58 px |
+
+* **Coordinate delta (`edge_xxs` vs. `vit_large`):** median 1.56–2.48 px (0.42% of face box height), P95 7.73–11.37 px (2.02%).
+* **Memory budget:** Holding both `vit_large` TFLite models + JAX + Mitsuba peaks at ~11.1–11.6 GiB host RSS. On 8 GB laptops, prefer `edge_xxs` or use Colab.
+
+### Mitsuba Rendering Default
+For single-frame 384×480 renders (1 view), LLVM CPU (`llvm_ad_rgb`, 12 cores) is slightly faster than CUDA (`cuda_ad_rgb`) without the cold-compile or VRAM overhead:
+* **CPU:** 1.235 s cold / 0.232 s warm (3× median)
+* **GPU:** 1.786 s cold / 0.270 s warm (3× median), +280 MiB VRAM
+
+### Known Gotcha
+Passing `chunk_size > 1` (e.g., `chunk_size=16`) to `SlidingWindowDetector` with `GLR edge_xxs` raises a `ValueError` because the model has a static `batch_size=1`. Use `chunk_size=1` for static-batch models.
+
 ## Models
 
 `from_remote(...)` downloads released checkpoints on first use and caches them
