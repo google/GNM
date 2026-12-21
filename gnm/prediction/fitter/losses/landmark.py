@@ -22,7 +22,6 @@ from gnm.prediction.fitter import reduce as reduce_module
 from gnm.prediction.fitter import routing
 from gnm.prediction.fitter.losses import base
 from gnm.prediction.fitter.losses import kernels
-import jax
 import jax.numpy as jnp
 import jaxtyping as jt
 import typeguard
@@ -92,14 +91,12 @@ def landmark_reprojection_loss(
 
   valid_entry_mask = valid_mask & (effective_weights > 0.0)
 
-  safe_target = jnp.where(
-      valid_entry_mask[..., jnp.newaxis],
-      jnp.broadcast_to(target_2d, (*landmark_shape, 2)),
-      jax.lax.stop_gradient(
-          jnp.broadcast_to(predicted_2d, (*landmark_shape, 2))
-      ),
-  )
-  diff = jnp.broadcast_to(predicted_2d, (*landmark_shape, 2)) - safe_target
+  # Mask both operands before subtraction: non-finite excluded predictions
+  # must not enter the norm/robustifier or contaminate its gradients.
+  coordinate_mask = valid_entry_mask[..., jnp.newaxis]
+  safe_prediction = jnp.where(coordinate_mask, predicted_2d, 0.0)
+  safe_target = jnp.where(coordinate_mask, target_2d, 0.0)
+  diff = safe_prediction - safe_target
 
   if normalize_weights:
     distance = jnp.asarray(fitting_math.safe_norm(diff, axis=-1))

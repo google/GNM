@@ -32,6 +32,46 @@ import jaxtyping as jt
 
 class LandmarkTest(parameterized.TestCase):
 
+  @parameterized.product(
+      invalid_operand=("prediction", "target", "both"),
+      gate=("mask", "weights", "collection_mask"),
+      normalize_weights=(True, False),
+  )
+  def test_nonfinite_excluded_coordinates_have_zero_gradients(
+      self, invalid_operand, gate, normalize_weights
+  ) -> None:
+    predicted = jnp.array([[[1.0, 2.0], [3.0, 4.0]]])
+    target = jnp.array([[[2.0, 2.0], [5.0, 6.0]]])
+    # A false collection mask excludes an entire observation; the other gates
+    # exclude only the second landmark and retain a nonzero active residual.
+    if gate == "collection_mask":
+      kwargs = {gate: jnp.array(False)}
+    elif gate == "mask":
+      kwargs = {gate: jnp.array([[True, False]])}
+    else:
+      kwargs = {gate: jnp.array([[1.0, 0.0]])}
+
+    def loss(p, t):
+      return landmark.landmark_reprojection_loss(
+          p, t, normalize_weights=normalize_weights, **kwargs
+      )
+
+    evaluate = jax.jit(jax.value_and_grad(loss, argnums=(0, 1)))
+    expected_value, expected_grads = evaluate(predicted, target)
+    for invalid in (jnp.nan, jnp.inf, -jnp.inf):
+      with self.subTest(invalid=invalid):
+        bad_prediction, bad_target = predicted, target
+        if invalid_operand in ("prediction", "both"):
+          bad_prediction = predicted.at[:, 1, :].set(invalid)
+        if invalid_operand in ("target", "both"):
+          bad_target = target.at[:, 1, :].set(invalid)
+        value, grads = evaluate(bad_prediction, bad_target)
+        self.assertEqual(float(value), float(expected_value))
+        for grad, expected_grad in zip(grads, expected_grads, strict=True):
+          self.assertTrue(jnp.all(jnp.isfinite(grad)))
+          self.assertTrue(jnp.array_equal(grad, expected_grad))
+          self.assertTrue(jnp.all(grad[:, 1, :] == 0.0))
+
   def test_l2_landmark_reprojection_loss(self) -> None:
     predicted_2d = jnp.zeros((1, 2, 5, 2), dtype=jnp.float32)
     target_2d = jnp.ones((1, 2, 5, 2), dtype=jnp.float32)
