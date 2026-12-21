@@ -85,6 +85,7 @@ def get_missing_fields(model_data: Mapping[str, Any]) -> list[str]:
   expected_fields.discard('deformation_rig')
   expected_fields.discard('rotation_frame')
   expected_fields.discard('skeletal_pca_mapping')
+  expected_fields.discard('pose_correctives_regressor')
   return [f for f in expected_fields if f not in model_data]
 
 

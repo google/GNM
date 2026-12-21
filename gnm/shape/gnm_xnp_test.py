@@ -744,6 +744,7 @@ def _make_bone_aligned_model(
     orientations: npt.NDArray[np.float32] | None = None,
     *,
     with_orientations: bool = True,
+    with_pose_correctives: bool = True,
     **kwargs: Any,
 ) -> gnm_xnp.GNM:
   """Builds a 3-joint, 5-vertex placeholder GNM with non-trivial geometry."""
@@ -793,9 +794,11 @@ def _make_bone_aligned_model(
       triangle_uvs=np.full((2, 3, 2), 0.25, dtype=np.float32),
       mirror_indices=np.arange(5, dtype=np.int32),
       joint_regressor=np.zeros((3, 5), dtype=np.float32),
-      pose_correctives_regressor=generator.normal(
-          scale=0.2, size=(3 * 9, 5 * 3)
-      ).astype(np.float32),
+      pose_correctives_regressor=(
+          generator.normal(scale=0.2, size=(3 * 9, 5 * 3)).astype(np.float32)
+          if with_pose_correctives
+          else None
+      ),
       bone_aligned_template_joint_orientations=resolved_orientations,
       vertex_groups=np.ones((1, 5), dtype=np.float32),
       **kwargs,
@@ -5450,6 +5453,236 @@ class SkeletalPCAMappingTest(parameterized.TestCase):
       _make_identity_placeholder(
           PlaceholderGNM, identity_dim=3, skeletal_pca_mapping=bad_mapping
       )
+
+
+class _CustomCorrectivesGNM(PlaceholderGNM):
+  """Placeholder GNM returning custom correctives without a regressor."""
+
+  @property
+  def _has_pose_correctives(self) -> bool:
+    return True
+
+  def compute_pose_correctives(
+      self,
+      rotations: enpt.FloatArray['A1 ... An J 3'],
+  ) -> enpt.FloatArray['A1 ... An V 3']:
+    del rotations
+    return np.full((self.num_vertices, 3), 0.25, dtype=np.float32)
+
+
+class OptionalPoseCorrectivesRegressorTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_without_regressor_gives_none(
+      self, gnm_class: _ConcreteGNMClass
+  ):
+    source = _make_bone_aligned_model(PlaceholderGNM)
+    data_without_regressor = source.to_numpy_data_dict()
+    del data_without_regressor['pose_correctives_regressor']
+    output_path = (
+        epath.Path(self.create_tempdir().full_path)
+        / 'model_without_regressor.npz'
+    )
+    np.savez(output_path, **data_without_regressor)
+
+    with np.load(output_path, allow_pickle=False) as archive:
+      self.assertNotIn('pose_correctives_regressor', archive)
+
+    with self.assertNoLogs(level='WARNING'):
+      loaded = gnm_class.from_custom_file(output_path)
+    self.assertIsNone(loaded.pose_correctives_regressor)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_call_skips_correctives_and_matches_zero_regressor(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm_none = _make_bone_aligned_model(
+        placeholder_class, with_pose_correctives=False
+    )
+    gnm_zero = _make_bone_aligned_model(placeholder_class)
+    gnm_zero.pose_correctives_regressor = gnm_zero.xnp.zeros(
+        (gnm_zero.num_joints * 9, gnm_zero.num_vertices * 3),
+        dtype=gnm_zero.xnp.float32,
+    )
+    self.assertIsNone(gnm_none.pose_correctives_regressor)
+
+    xnp = gnm_none.xnp
+    identity = xnp.asarray([0.3], dtype=xnp.float32)
+    expression = xnp.asarray([0.2], dtype=xnp.float32)
+    rotations = xnp.asarray(_SAMPLE_ROTATIONS, dtype=xnp.float32)
+    translation = xnp.asarray(_SAMPLE_TRANSLATION, dtype=xnp.float32)
+
+    with mock.patch.object(
+        gnm_none, 'compute_pose_correctives', autospec=True
+    ) as mock_correctives:
+      actual = gnm_none(
+          identity=identity,
+          expression=expression,
+          rotations=rotations,
+          translation=translation,
+      )
+      mock_correctives.assert_not_called()
+
+    expected = gnm_zero(
+        identity=identity,
+        expression=expression,
+        rotations=rotations,
+        translation=translation,
+    )
+    np.testing.assert_allclose(
+        np.asarray(actual), np.asarray(expected), rtol=0.0, atol=1e-6
+    )
+
+  def test_call_uses_has_pose_correctives_override_when_regressor_is_none(
+      self,
+  ):
+    gnm = _make_bone_aligned_model(
+        _CustomCorrectivesGNM,
+        with_pose_correctives=False,
+        major_version=_TEST_MAJOR_VERSION,
+    )
+    self.assertIsNone(gnm.pose_correctives_regressor)
+    identity = np.asarray([0.3], dtype=np.float32)
+    expression = np.asarray([0.2], dtype=np.float32)
+    rotations = np.asarray(_SAMPLE_ROTATIONS, dtype=np.float32)
+    translation = np.asarray(_SAMPLE_TRANSLATION, dtype=np.float32)
+
+    actual = gnm(
+        identity=identity,
+        expression=expression,
+        rotations=rotations,
+        translation=translation,
+    )
+
+    bind_vertices = gnm.vertex_positions_bind_pose(identity, expression)
+    bind_joints = gnm.joint_positions_bind_pose(identity)
+    offset = np.full((gnm.num_vertices, 3), 0.25, dtype=np.float32)
+    expected = gnm.vertex_positions_world(
+        bind_vertices + offset, bind_joints, rotations, translation
+    )
+    without_correctives = gnm.vertex_positions_world(
+        bind_vertices, bind_joints, rotations, translation
+    )
+    np.testing.assert_allclose(actual, expected, rtol=0.0, atol=1e-6)
+    self.assertFalse(np.allclose(actual, without_correctives, atol=1e-3))
+
+  @parameterized.named_parameters(
+      *_backend_case_product((
+          ('unbatched_float32', (), np.float32),
+          ('batched_float32', (2,), np.float32),
+          ('batched_float64', (2, 3), np.float64),
+      ))
+  )
+  def test_compute_pose_correctives_returns_zeros(
+      self,
+      placeholder_class: _PlaceholderGNMClass,
+      batch_shape: tuple[int, ...],
+      dtype: type[np.floating],
+  ):
+    gnm = _make_bone_aligned_model(
+        placeholder_class, with_pose_correctives=False
+    )
+    xnp = gnm.xnp
+    if enp.lazy.is_jax_xnp(xnp) and dtype is np.float64:
+      self.skipTest('JAX defaults to float32 without x64 enabled.')
+    rotations_numpy = np.broadcast_to(
+        np.array(_SAMPLE_ROTATIONS, dtype=dtype), (*batch_shape, 3, 3)
+    ).copy()
+    rotations = gnm_common.asarray_like(
+        rotations_numpy, gnm.template_vertex_positions, dtype=dtype
+    )
+
+    correctives = gnm.compute_pose_correctives(rotations)
+
+    self.assertIs(enp.get_np_module(correctives), xnp)
+    self.assertEqual(enp.lazy.as_np_dtype(correctives.dtype), dtype)
+    self.assertEqual(
+        tuple(correctives.shape), (*batch_shape, gnm.num_vertices, 3)
+    )
+    np.testing.assert_array_equal(
+        np.asarray(correctives),
+        np.zeros((*batch_shape, gnm.num_vertices, 3), dtype=dtype),
+    )
+
+  def test_pytorch_bone_aligned_model_without_regressor_keeps_input_dtype(self):
+    gnm = _make_bone_aligned_model(
+        _BoneAlignedPyTorchGNM, with_pose_correctives=False
+    )
+    # The model is float32, so converting float64 rotations would raise.
+    rotations = gnm_common.asarray_like(
+        np.array(_SAMPLE_ROTATIONS, dtype=np.float64),
+        gnm.template_vertex_positions,
+        dtype=np.float64,
+    )
+
+    correctives = gnm.compute_pose_correctives(rotations)
+
+    self.assertEqual(enp.lazy.as_np_dtype(correctives.dtype), np.float64)
+    np.testing.assert_array_equal(
+        np.asarray(correctives),
+        np.zeros((gnm.num_vertices, 3), dtype=np.float64),
+    )
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_to_numpy_data_dict_omits_none_regressor(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(
+        placeholder_class, with_pose_correctives=False
+    )
+
+    data_dict = gnm.to_numpy_data_dict()
+
+    self.assertNotIn('pose_correctives_regressor', data_dict)
+    self.assertTrue(gnm_data_schema.is_model_data_valid(data_dict))
+    output_path = (
+        epath.Path(self.create_tempdir().full_path)
+        / 'omitted_regressor.npz'
+    )
+    np.savez(output_path, **data_dict)
+    with np.load(output_path, allow_pickle=False) as archive:
+      self.assertNotIn('pose_correctives_regressor', archive)
+
+  @parameterized.named_parameters(
+      ('numpy_to_jax', PlaceholderGNM, gnm_jax.GNM),
+      ('jax_to_tensorflow', _PlaceholderJaxGNM, gnm_tensorflow.GNM),
+      ('tensorflow_to_pytorch', _PlaceholderTensorFlowGNM, gnm_pytorch.GNM),
+      ('pytorch_to_numpy', _PlaceholderPyTorchGNM, gnm_numpy.GNM),
+  )
+  def test_from_gnm_preserves_none_regressor_across_backends(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    source = _make_bone_aligned_model(source_class, with_pose_correctives=False)
+
+    converted = target_class.from_gnm(source)
+
+    self.assertIsNone(converted.pose_correctives_regressor)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_prune_vertices_without_regressor_keeps_none(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = _make_bone_aligned_model(
+        placeholder_class, with_pose_correctives=False
+    )
+    keep_vertices = np.array([0, 2, 4], dtype=np.int32)
+    rotations = gnm.xnp.asarray(_SAMPLE_ROTATIONS, dtype=gnm.xnp.float32)
+    translation = gnm.xnp.asarray(_SAMPLE_TRANSLATION, dtype=gnm.xnp.float32)
+    full_vertices = gnm(rotations=rotations, translation=translation)
+
+    gnm.prune_vertices(keep_vertices)
+
+    self.assertEqual(gnm.num_vertices, 3)
+    self.assertIsNone(gnm.pose_correctives_regressor)
+    pruned_vertices = gnm(rotations=rotations, translation=translation)
+    np.testing.assert_allclose(
+        np.asarray(pruned_vertices),
+        np.asarray(full_vertices)[keep_vertices],
+        rtol=0.0,
+        atol=1e-6,
+    )
 
 
 if __name__ == '__main__':

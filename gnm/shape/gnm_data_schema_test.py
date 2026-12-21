@@ -102,6 +102,15 @@ class GNMDataSchemaTest(absltest.TestCase):
     self.assertEmpty(missing)
     self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
 
+  def test_get_missing_fields_ignores_missing_pose_correctives_regressor(self):
+    model_data = _create_sample_model_data()
+    del model_data['pose_correctives_regressor']
+
+    missing = gnm_data_schema.get_missing_fields(model_data)
+
+    self.assertEmpty(missing)
+    self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
+
   def test_is_model_data_valid_returns_true_for_valid_data(self):
     model_data = _create_sample_model_data()
 

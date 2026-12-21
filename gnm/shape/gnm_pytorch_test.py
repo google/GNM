@@ -1020,5 +1020,71 @@ class GNMPytorchSkeletalPCAMappingTest(absltest.TestCase):
     self.assertEqual(gnm().dtype, torch.float64)
 
 
+class GNMPytorchOptionalPoseCorrectivesTest(absltest.TestCase):
+  """Tests PyTorch conversions when `pose_correctives_regressor` is `None`."""
+
+  def test_double_and_float_without_regressor_convert_model_and_keep_none(self):
+    gnm = _make_placeholder_pytorch_gnm(with_helper_rig=False)
+    data_without_regressor = gnm.to_numpy_data_dict()
+    del data_without_regressor['pose_correctives_regressor']
+    gnm_without = _PlaceholderPyTorchGNM._from_model_data(  # pylint: disable=protected-access
+        data_without_regressor
+    )
+
+    self.assertIsNone(gnm_without.pose_correctives_regressor)
+    self.assertNotIn(
+        'pose_correctives_regressor',
+        dict(gnm_without.named_buffers(recurse=False)),
+    )
+
+    identity_float32, rotations_float32, translation_float32 = (
+        _sample_pose_inputs(torch.float32)
+    )
+    vertices_float32 = gnm_without(
+        identity=identity_float32,
+        rotations=rotations_float32,
+        translation=translation_float32,
+    )
+    self.assertEqual(vertices_float32.dtype, torch.float32)
+
+    self.assertIs(gnm_without.double(), gnm_without)
+    self.assertIsNone(gnm_without.pose_correctives_regressor)
+    self.assertEqual(
+        gnm_without.get_buffer('template_vertex_positions').dtype,
+        torch.float64,
+    )
+
+    identity_float64, rotations_float64, translation_float64 = (
+        _sample_pose_inputs(torch.float64)
+    )
+    vertices_float64 = gnm_without(
+        identity=identity_float64,
+        rotations=rotations_float64,
+        translation=translation_float64,
+    )
+    self.assertEqual(vertices_float64.dtype, torch.float64)
+    np.testing.assert_allclose(
+        vertices_float64.detach().cpu().numpy(),
+        vertices_float32.detach().cpu().numpy(),
+        rtol=0.0,
+        atol=1e-5,
+    )
+    correctives_float64 = gnm_without.compute_pose_correctives(
+        rotations_float64
+    )
+    self.assertEqual(correctives_float64.dtype, torch.float64)
+    np.testing.assert_array_equal(
+        correctives_float64.detach().cpu().numpy(),
+        np.zeros((gnm_without.num_vertices, 3), dtype=np.float64),
+    )
+
+    self.assertIs(gnm_without.float(), gnm_without)
+    self.assertIsNone(gnm_without.pose_correctives_regressor)
+    self.assertEqual(
+        gnm_without.get_buffer('template_vertex_positions').dtype,
+        torch.float32,
+    )
+
+
 if __name__ == '__main__':
   absltest.main(testLoader=gnm_test_utils.ModelOrderedTestLoader())

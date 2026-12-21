@@ -126,7 +126,8 @@ class GNM(gnm_base.GNMBase):
       mesh part.
     mirror_indices: The index of each vertex on the other side of the mesh.
     joint_regressor: Mapping from vertices to joints, (J, V).
-    pose_correctives_regressor: Matrix for pose correctives, (9*J, 3*V).
+    pose_correctives_regressor: Optional matrix for pose correctives,
+      (9*J, 3*V), or `None` when the model has no linear pose correctives.
     bone_aligned_template_joint_orientations: The bone-aligned rotations for
       each joint, (J, 3, 3). If they do not exist in the GNM npz, they are set
       to the identity matrix. Used to convert joint rotations when
@@ -181,7 +182,7 @@ class GNM(gnm_base.GNMBase):
   mesh_component_names: Sequence[str]
   mirror_indices: enpt.IntArray
   joint_regressor: enpt.FloatArray
-  pose_correctives_regressor: enpt.FloatArray
+  pose_correctives_regressor: enpt.FloatArray | None
   bone_aligned_template_joint_orientations: enpt.FloatArray
   rotation_frame: JointRotationFrame
   vertex_groups: enpt.FloatArray
@@ -446,12 +447,12 @@ class GNM(gnm_base.GNMBase):
     When `self.deformation_rig` is set, `'skinning_weights'` holds the
     collapsed (J, V) weights computed from the rig; when it has helper joints,
     `'deformation_rig'` is emitted as a NumPy-backed copy of the rig.
-    `'skeletal_pca_mapping'` is emitted as a NumPy copy when set. Both optional
-    keys are omitted when `None` (or when `deformation_rig` has no helper
-    joints) so the returned dict can be passed directly to `np.savez` without
-    pickling. Callers saving a model that has a `deformation_rig` to `.npz`
-    must pop `'deformation_rig'` and flatten it with
-    `DeformationRig.to_flat_dict()` first.
+    `'skeletal_pca_mapping'` and `'pose_correctives_regressor'` are emitted as
+    NumPy copies when set. Optional keys are omitted when `None` (or when
+    `deformation_rig` has no helper joints) so the returned dict can be passed
+    directly to `np.savez` without pickling. Callers saving a model that has a
+    `deformation_rig` to `.npz` must pop `'deformation_rig'` and flatten it
+    with `DeformationRig.to_flat_dict()` first.
     """
     rig = self.deformation_rig
     data_dict = {}
@@ -461,7 +462,10 @@ class GNM(gnm_base.GNMBase):
       if rig is not None and field.name == 'skinning_weights':
         continue
       val = getattr(self, field.name)
-      if field.name == 'skeletal_pca_mapping' and val is None:
+      if (
+          field.name in ('skeletal_pca_mapping', 'pose_correctives_regressor')
+          and val is None
+      ):
         continue
       if enp.lazy.is_array(val):
         # Convert JAX, PyTorch or TF tensors to numpy. `Tensor.numpy()` may
@@ -521,6 +525,11 @@ class GNM(gnm_base.GNMBase):
             'translation shape mismatch: expected last dim 3, got'
             f' {translation.shape}'
         )
+
+  @property
+  def _has_pose_correctives(self) -> bool:
+    """Whether this model applies pose correctives during evaluation."""
+    return self.pose_correctives_regressor is not None
 
   @enp.check_and_normalize_arrays(strict=False)
   def __call__(
@@ -594,8 +603,9 @@ class GNM(gnm_base.GNMBase):
     joints = self.joint_positions_bind_pose(identity)
 
     # Pose correctives.
-    pose_correctives = self.compute_pose_correctives(rotations)
-    vertices = vertices + pose_correctives
+    if self._has_pose_correctives:
+      pose_correctives = self.compute_pose_correctives(rotations)
+      vertices = vertices + pose_correctives
 
     return self.vertex_positions_world(vertices, joints, rotations, translation)
 
@@ -936,7 +946,10 @@ class GNM(gnm_base.GNMBase):
       # Checking the shape first keeps a size-1 joint axis from broadcasting
       # silently in the conversion.
       self._check_parameter_shapes(rotations=rotations)
-      rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
+      # Without a regressor the correctives are zeros in either frame. Skipping
+      # the conversion keeps their dtype equal to the dtype of `rotations`.
+      if self.pose_correctives_regressor is not None:
+        rotations = self.bone_aligned_to_world_aligned_rotations(rotations)
     return gnm_common.compute_pose_correctives(
         rotations,
         self.pose_correctives_regressor,

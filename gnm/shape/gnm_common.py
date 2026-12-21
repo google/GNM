@@ -831,6 +831,13 @@ def compute_pose_correctives[ArrayT: Any](
   Returns:
     The corrective vertex offsets. Shape: `(..., V, 3)`.
   """
+  if pose_correctives_regressor is None:
+    reference_array = (
+        rotations if rotations is not None else template_vertex_positions
+    )
+    return zeros_with_batch_dims(
+        reference_array, 2, (num_vertices, 3), dtype=reference_array.dtype
+    )
   rotation_matrices = (
       axis_angle_to_rotation_matrix(rotations)
       if rotations is not None

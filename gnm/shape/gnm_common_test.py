@@ -21,6 +21,7 @@ from collections.abc import Iterator, Sequence
 import contextlib
 import math
 from typing import Any, assert_type
+from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -666,6 +667,33 @@ class PoseCorrectivesTest(parameterized.TestCase):
     )
     self.assertEqual(tuple(result.shape), (2, 3, 3))
     self.assertEqual(result.dtype, rotation_matrices.dtype)
+
+  @parameterized.named_parameters(*_XNP_BACKENDS)
+  def test_none_regressor_skips_rotation_conversion_and_returns_zeros(
+      self, xnp: enp.NpModule
+  ) -> None:
+    template = xnp.asarray(np.ones((3, 3)), dtype=xnp.float32)
+    rotations = xnp.asarray(
+        np.broadcast_to(np.array([0.1, -0.2, 0.3]), (2, 2, 3)),
+        dtype=xnp.float16,
+    )
+    with mock.patch.object(
+        gnm_common, 'axis_angle_to_rotation_matrix', autospec=True
+    ) as mock_convert:
+      result = gnm_common.compute_pose_correctives(
+          rotations=rotations,
+          pose_correctives_regressor=None,
+          template_vertex_positions=template,
+          num_joints=2,
+          num_vertices=3,
+      )
+    mock_convert.assert_not_called()
+    self.assertIs(enp.get_np_module(result), xnp)
+    self.assertEqual(result.dtype, rotations.dtype)
+    self.assertEqual(tuple(result.shape), (2, 3, 3))
+    np.testing.assert_array_equal(
+        np.asarray(result), np.zeros((2, 3, 3), dtype=np.float16)
+    )
 
 
 class TestConstantBatch(parameterized.TestCase):
