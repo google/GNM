@@ -646,8 +646,12 @@ class GNM(gnm_base.GNMBase):
     if landmarks_type not in self._landmarks:
       config = gnm_landmarks.load_landmarks(landmarks_type)
       self._landmarks[landmarks_type] = (
-          self.xnp.asarray(config.indices, dtype=self.xnp.int32),
-          self.xnp.asarray(config.weights, dtype=self.xnp.float32),
+          gnm_common.asarray_like(
+              config.indices, self.template_vertex_positions, dtype=np.int32
+          ),
+          gnm_common.asarray_like(
+              config.weights, self.template_vertex_positions, dtype=np.float32
+          ),
       )
     indices, weights = self._landmarks[landmarks_type]
 
@@ -1314,16 +1318,18 @@ class GNM(gnm_base.GNMBase):
     if rig is not None:
       self._validate_deformation_rig(rig)
       # Match the backend and (on PyTorch) device of `rig.skinning_weights`.
-      keep_vertices = _to_index_array(keep_vertices, rig.skinning_weights)
+      rig_keep_vertices = _to_index_array(keep_vertices, rig.skinning_weights)
       pruned_rig_weights = gnm_common.take(
           rig.skinning_weights,
-          keep_vertices,
+          rig_keep_vertices,
           axis=1,
           xnp=xnp,
       )
       pruned_rig = dataclasses.replace(rig, skinning_weights=pruned_rig_weights)
       pruned_rig_state = (pruned_rig, _collapsed_weights_for_model(pruned_rig))
-    keep_vertices = xnp.asarray(keep_vertices, dtype=xnp.int32)
+    keep_vertices = _to_index_array(
+        keep_vertices, self.template_vertex_positions
+    )
 
     self.template_vertex_positions = gnm_common.take(
         self.template_vertex_positions, keep_vertices, axis=0, xnp=xnp
@@ -1438,8 +1444,11 @@ def _scatter_indices(keep_vertices, num_vertices, xnp) -> Any:
         jnp.arange(len(keep_vertices), dtype=jnp.int32)
     )
   elif enp.lazy.is_torch_xnp(xnp):
-    mapper = xnp.full((num_vertices,), -1, dtype=xnp.int32)
-    mapper[keep_vertices] = xnp.arange(len(keep_vertices), dtype=xnp.int32)
+    device = keep_vertices.device
+    mapper = xnp.full((num_vertices,), -1, dtype=xnp.int32, device=device)
+    mapper[keep_vertices] = xnp.arange(
+        len(keep_vertices), dtype=xnp.int32, device=device
+    )
     return mapper
   else:
     mapper = np.full((num_vertices,), -1, dtype=np.int32)

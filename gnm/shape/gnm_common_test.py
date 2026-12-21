@@ -997,6 +997,7 @@ class AsarrayLikeTest(parameterized.TestCase):
           np.array([1.0, -2.5, 3.0], dtype=np.float32),
           np.array([[0.5, 1.5]], dtype=np.float64),
           np.float32(1.0),
+          np.bool_(True),
           1.0,
           2,
           [0.25, -0.5, 0.75],
@@ -1031,6 +1032,8 @@ class AsarrayLikeTest(parameterized.TestCase):
           ((1, 0), 'int32', np.dtype(np.int32)),
           (4, np.int32, np.dtype(np.int32)),
           (np.int64(4), np.int32, np.dtype(np.int32)),
+          (np.bool_(True), np.bool_, np.dtype(np.bool_)),
+          (np.bool_(False), np.bool_, np.dtype(np.bool_)),
           (np.empty((0,), dtype=np.int32), np.int32, np.dtype(np.int32)),
           (
               np.array([1.0, 2.5], dtype=np.float32),
@@ -1306,6 +1309,72 @@ class AsarrayLikeTest(parameterized.TestCase):
         taken.detach().cpu().numpy(),
         np.take(np.arange(12, dtype=np.float32).reshape(4, 3), [2, 0, 2], 0),
     )
+
+
+class PyTorchDevicePlacementTest(absltest.TestCase):
+
+  def test_asarray_like_scalar_preserves_meta_device(self) -> None:
+    reference = torch.empty(
+        (2, 3), dtype=torch.float32, device='meta', requires_grad=True
+    )
+    for scalar in (True, 2, 1.5, np.bool_(False), np.int64(3), np.float32(0.5)):
+      result = gnm_common.asarray_like(scalar, reference)
+      self.assertEqual(result.device.type, 'meta')
+      self.assertEqual(tuple(result.shape), ())
+      self.assertEqual(result.dtype, torch.float32)
+      self.assertFalse(result.requires_grad)
+
+    flag = gnm_common.asarray_like(np.bool_(True), reference, dtype=np.bool_)
+    self.assertEqual(flag.device.type, 'meta')
+    self.assertEqual(tuple(flag.shape), ())
+    self.assertEqual(flag.dtype, torch.bool)
+    self.assertFalse(flag.requires_grad)
+
+  def test_axis_angle_to_rotation_matrix_preserves_device(self) -> None:
+    axis_angle = torch.empty((2, 3), dtype=torch.float32, device='meta')
+    matrices = gnm_common.axis_angle_to_rotation_matrix(axis_angle)
+    self.assertEqual(matrices.device.type, 'meta')
+    self.assertEqual(tuple(matrices.shape), (2, 3, 3))
+
+  def test_rotation_matrix_to_axis_angles_preserves_device(self) -> None:
+    matrices = torch.empty((2, 3, 3), dtype=torch.float32, device='meta')
+    axis_angles = gnm_common.rotation_matrix_to_axis_angles(matrices)
+    self.assertEqual(axis_angles.device.type, 'meta')
+    self.assertEqual(tuple(axis_angles.shape), (2, 3))
+
+  def test_joint_transforms_world_from_rotation_matrices_preserves_device(
+      self,
+  ) -> None:
+    joints = torch.empty((2, 3, 3), dtype=torch.float32, device='meta')
+    rotation_matrices = torch.empty(
+        (2, 3, 3, 3), dtype=torch.float32, device='meta'
+    )
+    translation = torch.empty((2, 3), dtype=torch.float32, device='meta')
+    transforms = gnm_common.joint_transforms_world_from_rotation_matrices(
+        joints=joints,
+        rotation_matrices=rotation_matrices,
+        translation=translation,
+        joint_parent_indices=[0, 0, 1],
+    )
+    self.assertEqual(transforms.device.type, 'meta')
+    self.assertEqual(tuple(transforms.shape), (2, 3, 4, 4))
+
+  def test_linear_blend_skinning_preserves_device(self) -> None:
+    local_vertices = torch.empty((2, 5, 3), dtype=torch.float32, device='meta')
+    joint_positions = torch.empty((2, 3, 3), dtype=torch.float32, device='meta')
+    rotations = torch.empty((2, 3, 3), dtype=torch.float32, device='meta')
+    translation = torch.empty((2, 3), dtype=torch.float32, device='meta')
+    skinning_weights = torch.empty((3, 5), dtype=torch.float32, device='meta')
+    posed = gnm_common.linear_blend_skinning(
+        local_vertices=local_vertices,
+        joint_positions=joint_positions,
+        rotations=rotations,
+        translation=translation,
+        skinning_weights=skinning_weights,
+        joint_parent_indices=[0, 0, 1],
+    )
+    self.assertEqual(posed.device.type, 'meta')
+    self.assertEqual(tuple(posed.shape), (2, 5, 3))
 
 
 if __name__ == '__main__':

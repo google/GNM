@@ -166,7 +166,16 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
       fn: Callable[[torch.Tensor], torch.Tensor],
       recurse: bool = True,
   ) -> Self:
-    """Applies `fn` to buffers and, when tensor-valued, `deformation_rig`."""
+    """Applies `fn` to buffers and, when tensor-valued, `deformation_rig`.
+
+    Clears the cached landmark tensors when the model's device changes so they
+    are re-created on the new device on next use.
+    """
+    previous_device = (
+        self.template_vertex_positions.device
+        if isinstance(self.template_vertex_positions, torch.Tensor)
+        else None
+    )
     super()._apply(fn, recurse=recurse)
     rig = self.deformation_rig
     if rig is not None and isinstance(rig.skinning_weights, torch.Tensor):
@@ -175,6 +184,11 @@ class GNM(gnm_xnp.GNM, torch.nn.Module):
         self.deformation_rig = dataclasses.replace(
             rig, skinning_weights=converted_weights
         )
+    if (
+        isinstance(self.template_vertex_positions, torch.Tensor)
+        and self.template_vertex_positions.device != previous_device
+    ):
+      self._landmarks.clear()
     return self
 
   @classmethod

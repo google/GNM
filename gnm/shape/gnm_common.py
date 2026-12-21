@@ -270,6 +270,13 @@ def asarray_like[ArrayT: Any](
         if dtype is None
         else enp.lazy.as_torch_dtype(np.dtype(dtype))
     )
+    if isinstance(
+        values, (bool, int, float, np.bool_, np.integer, np.floating)
+    ):
+      scalar = values.item() if isinstance(values, np.generic) else values
+      return xnp.full(
+          (), scalar, dtype=torch_dtype, device=reference_array.device
+      )
     if isinstance(values, np.ndarray) and any(
         stride < 0 for stride in values.strides
     ):
@@ -309,7 +316,7 @@ def axis_angle_to_rotation_matrix[ArrayT: Any](
 
   norm_squared = xnp.sum(xnp.square(axis_angle), axis=-1, keepdims=True)
   angle = xnp.sqrt(
-      xnp.maximum(norm_squared, xnp.asarray(epsilon, dtype=norm_squared.dtype))
+      xnp.maximum(norm_squared, asarray_like(epsilon, norm_squared))
   )
   axis = axis_angle / angle
 
@@ -369,7 +376,7 @@ def rotation_matrix_to_axis_angles[ArrayT: Any](
     and magnitude represents the rotation angle in radians. Shape: `(..., 3)`.
   """
   xnp = enp.get_np_module(rotation_matrix)
-  eps = xnp.asarray(epsilon, dtype=rotation_matrix.dtype)
+  eps = asarray_like(epsilon, rotation_matrix)
 
   m00 = rotation_matrix[..., 0, 0]
   m11 = rotation_matrix[..., 1, 1]
@@ -421,7 +428,7 @@ def rotation_matrix_to_axis_angles[ArrayT: Any](
   w = xnp.where(should_flip, -w, w)
   q_xyz = xnp.where(should_flip, -q_xyz, q_xyz)
 
-  zero = xnp.asarray(0.0, dtype=rotation_matrix.dtype)
+  zero = asarray_like(0.0, rotation_matrix)
   d = xnp.sqrt(
       xnp.maximum(xnp.sum(xnp.square(q_xyz), axis=-1, keepdims=True), zero)
   )
@@ -463,8 +470,8 @@ def joint_transforms_world_from_rotation_matrices[ArrayT: Any](
   # Gather the parent's joints position for each joint.
   # Under JAX/TF/NumPy, we can index with parents.
   # But we must exclude the root (index 0 has parent 0, but is not used).
-  parent_indices_except_root = xnp.asarray(
-      joint_parent_indices[1:], dtype=xnp.int32
+  parent_indices_except_root = asarray_like(
+      joint_parent_indices[1:], joints, dtype=np.int32
   )
   joint_parents = take(joints, parent_indices_except_root, axis=-2, xnp=xnp)
 
@@ -486,9 +493,7 @@ def joint_transforms_world_from_rotation_matrices[ArrayT: Any](
       joints, 2, (num_joints, 1, 4), dtype=joints.dtype
   )
   # Set the last element to 1.0.
-  bottom_row = bottom_row + xnp.asarray(
-      [0.0, 0.0, 0.0, 1.0], dtype=joints.dtype
-  )
+  bottom_row = bottom_row + asarray_like([0.0, 0.0, 0.0, 1.0], joints)
 
   local_transforms = xnp.concatenate(
       [local_transforms_3x4, bottom_row], axis=-2
