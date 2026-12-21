@@ -21,9 +21,10 @@ MAJOR_VERSION_TO_VARIANTS_MAP = {
         'openxr_head',
     ],
     'v4': [
+        'body',
         'head',
         'openxr_head',
     ],
 }
-ALL_VARIANTS = ["head", "openxr_head"]
+ALL_VARIANTS = ["body", "head", "openxr_head"]
 VERSION_TO_FULL_VERSION_MAP = {"v3": "v3_0", "v4": "v4_0"}

@@ -28,16 +28,19 @@ class GNMShapeVersion(enum.StrEnum):
 
 class GNMShapeVariant(enum.StrEnum):
   """Specifies the GNM shape variant."""
+  BODY = 'body'
   HEAD = 'head'
   OPENXR_HEAD = 'openxr_head'
 
 
 class GNMBodyPart(enum.StrEnum):
   """Specifies the GNM body part."""
+  BODY = 'body'
   HEAD = 'head'
 
 
 GNM_SHAPE_VARIANT_TO_BODY_PART_MAP = {
+    GNMShapeVariant.BODY: GNMBodyPart.BODY,
     GNMShapeVariant.HEAD: GNMBodyPart.HEAD,
     GNMShapeVariant.OPENXR_HEAD: GNMBodyPart.HEAD,
 }
