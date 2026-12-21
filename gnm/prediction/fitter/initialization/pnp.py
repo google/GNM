@@ -389,7 +389,9 @@ def extrinsics_from_pnp_single_frame(
     solve_params: SolvePnP solver parameters.
 
   Returns:
-    PnPSingleFrameResult containing (success, rotation, translation).
+    PnPSingleFrameResult containing (success, rotation, translation). The
+    estimation is unsuccessful if the solved pose is non-finite or places a
+    used landmark behind the camera.
   """
   points_2d = np.asarray(landmarks_2d, dtype=np.float64)
   points_3d = np.asarray(landmarks_3d, dtype=np.float64)
@@ -473,6 +475,18 @@ def extrinsics_from_pnp_single_frame(
 
   rotation_matrix = cv2.Rodrigues(rotation_vector)[0]
   translation = translation_vector.reshape(3)
+  depths = object_points @ rotation_matrix[2] + translation[2]
+  # cv2 can return success for a non-finite pose or one behind the camera.
+  if not (
+      np.all(np.isfinite(rotation_matrix))
+      and np.all(np.isfinite(translation))
+      and np.all(depths > 0.0)
+  ):
+    return PnPSingleFrameResult(
+        success=False,
+        rotation=np.eye(3, dtype=np.float64),
+        translation=np.zeros((3,), dtype=np.float64),
+    )
   return PnPSingleFrameResult(
       success=True,
       rotation=rotation_matrix,
