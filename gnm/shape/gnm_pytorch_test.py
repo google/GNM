@@ -959,5 +959,66 @@ class GNMPytorchDeformationRigApplyTest(absltest.TestCase):
     self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float32)
 
 
+class GNMPytorchSkeletalPCAMappingTest(absltest.TestCase):
+  """Tests PyTorch buffer handling of optional `skeletal_pca_mapping`."""
+
+  def test_registered_as_non_persistent_buffer_and_converted_by_double(self):
+    expected_mapping = np.array([[1.5, -0.5], [0.25, 2.0]], dtype=np.float32)
+    gnm = _PlaceholderPyTorchGNM.from_placeholder(
+        major_version=gnm_pytorch.GNMMajorVersion(
+            _MAINTAINED_MAJOR_GNM_VERSIONS[-1].removeprefix('v')
+        ),
+        vertex_identity_basis=np.zeros((3, 1, 3), dtype=np.float32),
+        joint_identity_basis=np.zeros((3, 1, 3), dtype=np.float32),
+        identity_names=['id0', 'id1', 'id2'],
+        skeletal_pca_mapping=expected_mapping,
+    )
+
+    buffers = dict(gnm.named_buffers(recurse=False))
+    self.assertIn('skeletal_pca_mapping', buffers)
+    self.assertNotIn('skeletal_pca_mapping', gnm.state_dict())
+    mapping = gnm.skeletal_pca_mapping
+    self.assertIsNotNone(mapping)
+    self.assertIs(gnm.get_buffer('skeletal_pca_mapping'), mapping)
+    self.assertEqual(mapping.dtype, torch.float32)
+
+    self.assertIs(gnm.double(), gnm)
+    mapping_double = gnm.skeletal_pca_mapping
+    self.assertIsNotNone(mapping_double)
+    self.assertEqual(mapping_double.dtype, torch.float64)
+    self.assertEqual(
+        gnm.get_buffer('skeletal_pca_mapping').dtype, torch.float64
+    )
+    np.testing.assert_allclose(
+        mapping_double.detach().cpu().numpy(),
+        expected_mapping.astype(np.float64),
+        rtol=0.0,
+        atol=1e-6,
+    )
+
+    self.assertIs(gnm.float(), gnm)
+    mapping_float = gnm.skeletal_pca_mapping
+    self.assertIsNotNone(mapping_float)
+    self.assertEqual(mapping_float.dtype, torch.float32)
+
+  def test_double_without_mapping_omits_buffer_and_converts_model(self):
+    gnm = _PlaceholderPyTorchGNM.from_placeholder(
+        major_version=gnm_pytorch.GNMMajorVersion(
+            _MAINTAINED_MAJOR_GNM_VERSIONS[-1].removeprefix('v')
+        )
+    )
+    self.assertIsNone(gnm.skeletal_pca_mapping)
+    self.assertNotIn(
+        'skeletal_pca_mapping', dict(gnm.named_buffers(recurse=False))
+    )
+
+    self.assertIs(gnm.double(), gnm)
+    self.assertIsNone(gnm.skeletal_pca_mapping)
+    self.assertEqual(
+        gnm.get_buffer('template_vertex_positions').dtype, torch.float64
+    )
+    self.assertEqual(gnm().dtype, torch.float64)
+
+
 if __name__ == '__main__':
   absltest.main(testLoader=gnm_test_utils.ModelOrderedTestLoader())

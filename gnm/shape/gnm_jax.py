@@ -76,6 +76,7 @@ class GNM(gnm_xnp.GNM):
   * V: Number of vertices.
   * J: Number of joints.
   * I: Identity basis dimensionality.
+  * K: Number of skeletal PCA identity components (K <= I).
   * E: Expression basis dimensionality.
   * Q: The number of quads in the mesh topology.
   * T: The number of triangles, in a triangulated version of the mesh topology.
@@ -114,6 +115,10 @@ class GNM(gnm_xnp.GNM):
       `JointRotationFrame.WORLD_ALIGNED` when omitted.
     vertex_groups: The weights in each vertex group, (G, V).
     vertex_group_names: The name of each vertex group, (G,).
+    skeletal_pca_mapping: Optional square (K, K) float mapping matrix `W` with
+      K <= I that maps standard normal samples `z` to correlated coefficients of
+      the first K identity components through `c = z @ W`. `None` when not
+      provided by the model.
     joint_connections: The joint connections of the GNM rig.
     joint_children_indices: A dictionary that contains the joint indices of the
       children of each joint.

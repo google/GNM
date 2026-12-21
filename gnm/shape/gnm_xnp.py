@@ -96,6 +96,7 @@ class GNM(gnm_base.GNMBase):
   * J: Number of joints.
   * D: Number of deformation joints (J control joints plus any helper joints).
   * I: Identity basis dimensionality.
+  * K: Number of skeletal PCA identity components (K <= I).
   * E: Expression basis dimensionality.
   * Q: The number of quads in the mesh topology.
   * T: The number of triangles, in a triangulated version of the mesh topology.
@@ -138,6 +139,10 @@ class GNM(gnm_base.GNMBase):
     deformation_rig: Optional `DeformationRig` describing the D skinning joints
       of the model when helper joints are present. When `None`, the model skins
       directly with `skinning_weights` over the J control joints.
+    skeletal_pca_mapping: Optional square (K, K) float mapping matrix `W` with
+      K <= I that maps standard normal samples `z` to correlated coefficients of
+      the first K identity components through `c = z @ W`. `None` when not
+      provided by the model.
     joint_connections: The joint connections of the GNM rig.
     joint_children_indices: A dictionary that contains the joint indices of the
       children of each joint.
@@ -182,6 +187,7 @@ class GNM(gnm_base.GNMBase):
   vertex_groups: enpt.FloatArray
   vertex_group_names: Sequence[str]
   deformation_rig: gnm_deformation_rig.DeformationRig | None
+  skeletal_pca_mapping: enpt.FloatArray | None
 
   def __init__(self, *args: Any, **kwargs: Any) -> None:
     del args, kwargs
@@ -203,6 +209,8 @@ class GNM(gnm_base.GNMBase):
             enpt.FloatArray,
         ],
     ] = {}
+    if self.skeletal_pca_mapping is not None:
+      self._validate_skeletal_pca_mapping(self.skeletal_pca_mapping)
 
   @property
   def xnp(self) -> enp.NpModule:
@@ -293,6 +301,7 @@ class GNM(gnm_base.GNMBase):
         'vertex_groups': as_float_array,
         'vertex_group_names': as_original,
         'deformation_rig': as_deformation_rig,
+        'skeletal_pca_mapping': as_float_array,
     }
 
     for field_name, converter in field_converters.items():
@@ -331,6 +340,27 @@ class GNM(gnm_base.GNMBase):
         num_vertices=self.num_vertices,
         xnp=self._get_np_module(),
     )
+
+  def _validate_skeletal_pca_mapping(self, mapping: enpt.FloatArray) -> None:
+    """Checks that `mapping` is a square 2D array within `identity_dim`.
+
+    Args:
+      mapping: Candidate `skeletal_pca_mapping` array.
+
+    Raises:
+      ValueError: If `mapping` is not a square 2D array or if its size exceeds
+        `self.identity_dim`.
+    """
+    shape = tuple(mapping.shape)
+    if len(shape) != 2 or shape[0] != shape[1]:
+      raise ValueError(
+          f'skeletal_pca_mapping must be a square 2D array, got shape {shape}.'
+      )
+    if shape[0] > self.identity_dim:
+      raise ValueError(
+          f'skeletal_pca_mapping size {shape[0]} exceeds identity_dim'
+          f' ({self.identity_dim}).'
+      )
 
   def set_deformation_rig(
       self, rig: gnm_deformation_rig.DeformationRig | None
@@ -415,11 +445,13 @@ class GNM(gnm_base.GNMBase):
 
     When `self.deformation_rig` is set, `'skinning_weights'` holds the
     collapsed (J, V) weights computed from the rig; when it has helper joints,
-    `'deformation_rig'` is emitted as a NumPy-backed copy of the rig. Otherwise
-    `'deformation_rig'` is omitted so the returned dict can be passed directly
-    to `np.savez` without pickling. Callers saving a model that has a
-    `deformation_rig` to `.npz` must pop `'deformation_rig'` and flatten it
-    with `DeformationRig.to_flat_dict()` first.
+    `'deformation_rig'` is emitted as a NumPy-backed copy of the rig.
+    `'skeletal_pca_mapping'` is emitted as a NumPy copy when set. Both optional
+    keys are omitted when `None` (or when `deformation_rig` has no helper
+    joints) so the returned dict can be passed directly to `np.savez` without
+    pickling. Callers saving a model that has a `deformation_rig` to `.npz`
+    must pop `'deformation_rig'` and flatten it with
+    `DeformationRig.to_flat_dict()` first.
     """
     rig = self.deformation_rig
     data_dict = {}
@@ -429,6 +461,8 @@ class GNM(gnm_base.GNMBase):
       if rig is not None and field.name == 'skinning_weights':
         continue
       val = getattr(self, field.name)
+      if field.name == 'skeletal_pca_mapping' and val is None:
+        continue
       if enp.lazy.is_array(val):
         # Convert JAX, PyTorch or TF tensors to numpy. `Tensor.numpy()` may
         # share memory with the tensor, and NumPy arrays are the instance's own

@@ -52,6 +52,7 @@ GNM_DATA_ATTRIBUTES = [
     'vertex_groups',
     'vertex_group_names',
     'deformation_rig',
+    'skeletal_pca_mapping',
 ]
 
 
@@ -83,6 +84,7 @@ def get_missing_fields(model_data: Mapping[str, Any]) -> list[str]:
   expected_fields = set(GNM_DATA_ATTRIBUTES)
   expected_fields.discard('deformation_rig')
   expected_fields.discard('rotation_frame')
+  expected_fields.discard('skeletal_pca_mapping')
   return [f for f in expected_fields if f not in model_data]
 
 

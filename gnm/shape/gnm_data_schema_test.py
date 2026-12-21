@@ -93,6 +93,15 @@ class GNMDataSchemaTest(absltest.TestCase):
         gnm_data_schema.JointRotationFrame.BONE_ALIGNED, 'bone_aligned'
     )
 
+  def test_get_missing_fields_ignores_missing_skeletal_pca_mapping(self):
+    model_data = _create_sample_model_data()
+    del model_data['skeletal_pca_mapping']
+
+    missing = gnm_data_schema.get_missing_fields(model_data)
+
+    self.assertEmpty(missing)
+    self.assertTrue(gnm_data_schema.is_model_data_valid(model_data))
+
   def test_is_model_data_valid_returns_true_for_valid_data(self):
     model_data = _create_sample_model_data()
 

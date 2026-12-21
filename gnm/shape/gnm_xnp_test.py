@@ -5294,5 +5294,163 @@ class BoneAlignedRotationsTracingAndPyTorchTest(parameterized.TestCase):
     self.assertGreater(float(np.abs(translation_gradient.numpy()).sum()), 0.0)
 
 
+_SAMPLE_SKELETAL_PCA_MAPPING = (
+    (1.5, -0.5),
+    (0.25, 2.0),
+)
+
+
+def _make_identity_placeholder(
+    placeholder_class: _PlaceholderGNMClass,
+    identity_dim: int = 3,
+    skeletal_pca_mapping: npt.ArrayLike | None = None,
+) -> gnm_xnp.GNM:
+  """Builds a placeholder GNM with `identity_dim` identity components."""
+  return placeholder_class.from_placeholder(
+      major_version=_TEST_MAJOR_VERSION,
+      vertex_identity_basis=np.zeros((identity_dim, 1, 3), dtype=np.float32),
+      joint_identity_basis=np.zeros((identity_dim, 1, 3), dtype=np.float32),
+      identity_names=[f'id{index}' for index in range(identity_dim)],
+      skeletal_pca_mapping=skeletal_pca_mapping,
+  )
+
+
+class SkeletalPCAMappingTest(parameterized.TestCase):
+
+  def _assert_mapping_matches(
+      self, gnm: gnm_xnp.GNM, expected: npt.NDArray[np.float32]
+  ) -> None:
+    """Asserts `gnm.skeletal_pca_mapping` matches `expected` on `gnm.xnp`."""
+    mapping = gnm.skeletal_pca_mapping
+    self.assertIsNotNone(mapping)
+    self.assertIs(enp.get_np_module(mapping), gnm.xnp)
+    self.assertEqual(enp.lazy.as_np_dtype(mapping.dtype), np.float32)
+    np.testing.assert_array_equal(np.asarray(mapping), expected)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_present_entry_casts_to_float32_on_backend(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    input_mapping = np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float64)
+    gnm = _make_identity_placeholder(
+        placeholder_class,
+        identity_dim=3,
+        skeletal_pca_mapping=input_mapping,
+    )
+    self._assert_mapping_matches(
+        gnm, np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float32)
+    )
+
+  def test_accepts_mapping_equal_to_identity_dim(self):
+    expected_mapping = np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float32)
+    gnm = _make_identity_placeholder(
+        PlaceholderGNM,
+        identity_dim=2,
+        skeletal_pca_mapping=expected_mapping,
+    )
+    self._assert_mapping_matches(gnm, expected_mapping)
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_to_numpy_data_dict_omits_when_none_and_copies_when_set(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm_without = placeholder_class.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION
+    )
+    self.assertIsNone(gnm_without.skeletal_pca_mapping)
+    self.assertNotIn('skeletal_pca_mapping', gnm_without.to_numpy_data_dict())
+
+    expected_mapping = np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float32)
+    gnm_with = _make_identity_placeholder(
+        placeholder_class, skeletal_pca_mapping=expected_mapping
+    )
+    data_dict = gnm_with.to_numpy_data_dict()
+
+    self.assertIn('skeletal_pca_mapping', data_dict)
+    exported_mapping = data_dict['skeletal_pca_mapping']
+    self.assertIsInstance(exported_mapping, np.ndarray)
+    self.assertEqual(exported_mapping.dtype, np.float32)
+    np.testing.assert_array_equal(exported_mapping, expected_mapping)
+
+    exported_mapping[0, 0] = -99.0
+    self._assert_mapping_matches(gnm_with, expected_mapping)
+
+  @parameterized.named_parameters(
+      ('numpy_to_jax', PlaceholderGNM, gnm_jax.GNM),
+      ('jax_to_tensorflow', _PlaceholderJaxGNM, gnm_tensorflow.GNM),
+      ('tensorflow_to_pytorch', _PlaceholderTensorFlowGNM, gnm_pytorch.GNM),
+      ('pytorch_to_numpy', _PlaceholderPyTorchGNM, gnm_numpy.GNM),
+  )
+  def test_from_gnm_preserves_mapping_across_backends(
+      self,
+      source_class: _PlaceholderGNMClass,
+      target_class: _ConcreteGNMClass,
+  ):
+    expected_mapping = np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float32)
+    source = _make_identity_placeholder(
+        source_class, skeletal_pca_mapping=expected_mapping
+    )
+
+    converted = target_class.from_gnm(source)
+    self._assert_mapping_matches(converted, expected_mapping)
+
+    source_without = source_class.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION
+    )
+    converted_without = target_class.from_gnm(source_without)
+    self.assertIsNone(converted_without.skeletal_pca_mapping)
+
+  @parameterized.named_parameters(*_CONCRETE_BACKENDS)
+  def test_from_custom_file_round_trip_without_pickle(
+      self, gnm_class: _ConcreteGNMClass
+  ):
+    expected_mapping = np.array(_SAMPLE_SKELETAL_PCA_MAPPING, dtype=np.float32)
+    source = _make_identity_placeholder(
+        PlaceholderGNM, skeletal_pca_mapping=expected_mapping
+    )
+    temp_dir = epath.Path(self.create_tempdir().full_path)
+    with_mapping_path = temp_dir / 'model_with_mapping.npz'
+    np.savez(with_mapping_path, **source.to_numpy_data_dict())
+
+    with np.load(with_mapping_path, allow_pickle=False) as archive:
+      self.assertIn('skeletal_pca_mapping', archive)
+
+    with self.assertNoLogs(level='WARNING'):
+      loaded = gnm_class.from_custom_file(with_mapping_path)
+    self._assert_mapping_matches(loaded, expected_mapping)
+
+    source_without = PlaceholderGNM.from_placeholder(
+        major_version=_TEST_MAJOR_VERSION
+    )
+    without_mapping_path = temp_dir / 'model_without_mapping.npz'
+    np.savez(without_mapping_path, **source_without.to_numpy_data_dict())
+
+    with np.load(without_mapping_path, allow_pickle=False) as archive:
+      self.assertNotIn('skeletal_pca_mapping', archive)
+
+    with self.assertNoLogs(level='WARNING'):
+      loaded_without = gnm_class.from_custom_file(without_mapping_path)
+    self.assertIsNone(loaded_without.skeletal_pca_mapping)
+
+  @parameterized.named_parameters(
+      ('scalar_0d', (), 'square 2D array'),
+      ('vector_1d', (2,), 'square 2D array'),
+      ('tensor_3d', (1, 2, 2), 'square 2D array'),
+      ('rectangular_wide', (2, 3), 'square 2D array'),
+      ('rectangular_tall', (3, 2), 'square 2D array'),
+      ('larger_than_identity_dim', (4, 4), 'exceeds identity_dim'),
+  )
+  def test_rejects_invalid_shape(
+      self,
+      shape: tuple[int, ...],
+      expected_regex: str,
+  ):
+    bad_mapping = np.zeros(shape, dtype=np.float32)
+    with self.assertRaisesRegex(ValueError, expected_regex):
+      _make_identity_placeholder(
+          PlaceholderGNM, identity_dim=3, skeletal_pca_mapping=bad_mapping
+      )
+
+
 if __name__ == '__main__':
   absltest.main()
