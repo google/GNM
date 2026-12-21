@@ -352,11 +352,18 @@ class LandmarkModel(
       ):
         height, width = image.shape[:2]
         try:
-          candidate_roi = self.roi_from_points(
-              frame_coordinates,
-              image_size=(width, height),
-              clip_to_image=self.crop_to_image,
-          )
+          # A divergent prediction can overflow float32 when framed as an ROI.
+          with np.errstate(over='ignore', invalid='ignore'):
+            candidate_roi = self.roi_from_points(
+                frame_coordinates,
+                image_size=(width, height),
+                clip_to_image=self.crop_to_image,
+            )
+            candidate_roi.validate()
+            if not np.all(
+                np.isfinite(candidate_roi.source_to_roi_transform)
+            ) or candidate_roi.will_prescale_to_empty((height, width)):
+              raise ValueError('Refined ROI cannot be extracted.')
         except ValueError:
           candidate_roi = previous_roi
         refined_rois.append(candidate_roi)

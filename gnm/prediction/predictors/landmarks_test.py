@@ -1115,6 +1115,54 @@ class LandmarkModelTest(parameterized.TestCase):
         initial_roi.source_rectangle.size,
     )
 
+  @parameterized.named_parameters(
+      ('oversized_finite_points', [[[0.0, 0.0], [1e6, 1e6]]]),
+      ('float32_overflow_points', [[[-3e38, -3e38], [3e38, 3e38]]]),
+      ('denormal_span_points', [[[0.0, 0.0], [1e-40, 1e-40]]]),
+  )
+  def test_predict_from_rois_refinement_falls_back_on_unextractable_roi(
+      self, raw_coordinates_list: list[list[list[float]]]
+  ):
+    raw_coordinates = np.array(raw_coordinates_list, dtype=np.float32)
+    backend = _FakeBackend(
+        outputs_by_signature={
+            'face_dense_599': {
+                'coordinates_599': raw_coordinates,
+                'variances_599': np.full((1, 2), 0.2**2, dtype=np.float32),
+            },
+        }
+    )
+    model = landmarks.LandmarkModel(
+        backend=backend,
+        metadata=self._make_landmark_metadata(
+            roi_size=(64, 64), crop_to_image=False
+        ),
+        signature='face_dense_599',
+    )
+    image = np.zeros((100, 120, 3), dtype=np.uint8)
+    # Identity scale keeps the predicted coordinates finite in image space.
+    initial_roi = region_of_interest.ROI(
+        source_rectangle=rectangle.Rectangle(size=(64.0, 64.0)),
+        destination_rectangle=rectangle.Rectangle(size=(64.0, 64.0)),
+    )
+
+    with np.errstate(over='raise', invalid='raise'):
+      predictions = model.predict_from_rois(
+          [image], [initial_roi], refinement_steps=1
+      )
+
+    self.assertLen(backend.calls, 2)
+    self.assertIsNotNone(predictions.rois)
+    self.assertLen(predictions.rois, 1)
+    np.testing.assert_allclose(
+        predictions.rois[0].source_rectangle.top_left,
+        initial_roi.source_rectangle.top_left,
+    )
+    np.testing.assert_allclose(
+        predictions.rois[0].source_rectangle.size,
+        initial_roi.source_rectangle.size,
+    )
+
   def test_from_custom_dir_tflite(self):
     ckpt_dir = prediction_test_utils.create_fake_landmark_tflite_dir(
         self.create_tempdir().full_path, roi_size=(32, 32), static_batch_size=1
