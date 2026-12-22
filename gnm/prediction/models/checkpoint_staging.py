@@ -146,12 +146,17 @@ def download_file(
   if expected_sha256 is not None:
     try:
       verify_sha256(temp_destination, expected_sha256)
-    except ValueError:
+    except BaseException:
       if temp_destination.exists():
         temp_destination.unlink()
       raise
 
-  temp_destination.replace(destination)
+  try:
+    temp_destination.replace(destination)
+  except BaseException:
+    if temp_destination.exists():
+      temp_destination.unlink()
+    raise
   return destination
 
 
@@ -198,7 +203,12 @@ def commit_staged_dir(
             prefix=f'.{target_dir.name}.old.',
         )
     )
-    os.rename(str(target_dir), str(backup_root / 'prev'))
+    try:
+      os.rename(str(target_dir), str(backup_root / 'prev'))
+    except OSError:
+      shutil.rmtree(str(backup_root), ignore_errors=True)
+      shutil.rmtree(str(staging_dir), ignore_errors=True)
+      raise
 
   try:
     os.rename(str(staging_dir), str(target_dir))
