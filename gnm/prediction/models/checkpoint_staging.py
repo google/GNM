@@ -18,15 +18,19 @@ import hashlib
 import http.client
 import os
 import pathlib
+import secrets
 import shutil
 import tarfile
 import tempfile
+from typing import BinaryIO
 import urllib.error
 import urllib.request
 
 from absl import logging
 from etils import epath
 from gnm.prediction.models import catalog
+
+_MAX_UNIQUE_NAME_ATTEMPTS = 100
 
 
 def get_default_prediction_cache_dir() -> epath.Path:
@@ -73,6 +77,76 @@ def copy_file_streaming(source_path: epath.Path, dest_path: epath.Path) -> None:
     shutil.copyfileobj(src_f, dst_f)
 
 
+def _random_sibling_path(path: epath.Path, kind: str) -> epath.Path:
+  """Returns a random hidden `.<name>.<kind>.<hex>` path beside `path`."""
+  return path.parent / f'.{path.name}.{kind}.{secrets.token_hex(8)}'
+
+
+def _create_exclusive_temp_file(
+    destination: epath.Path,
+) -> tuple[epath.Path, BinaryIO]:
+  """Exclusively creates a randomly named temp file beside `destination`.
+
+  Unlike `tempfile.NamedTemporaryFile`, which always uses mode 0600, the file
+  is created with mode 0666 filtered by the process umask, so the cached file
+  gets the same permissions as any other file the user creates (0644 under
+  umask 022, 0664 for a group-shared cache under umask 002). `O_CREAT | O_EXCL`
+  makes creation fail instead of following or truncating a pre-existing file or
+  symlink at the chosen path.
+
+  Args:
+    destination: Final destination path; the temp file is created in its
+      parent directory.
+
+  Returns:
+    Tuple of the temp file path and a binary file object open for writing.
+
+  Raises:
+    FileExistsError: If no unused temp file name could be found.
+  """
+  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+  for _ in range(_MAX_UNIQUE_NAME_ATTEMPTS):
+    temp_path = _random_sibling_path(destination, 'tmp')
+    try:
+      fd = os.open(temp_path, flags, 0o666)
+    except FileExistsError:
+      continue
+    return temp_path, os.fdopen(fd, 'wb')
+  raise FileExistsError(
+      f'Could not create a unique temporary file next to {destination}.'
+  )
+
+
+def _create_exclusive_dir(target_dir: epath.Path, kind: str) -> epath.Path:
+  """Exclusively creates a randomly named directory beside `target_dir`.
+
+  Unlike `tempfile.mkdtemp`, which always uses mode 0700, the directory is
+  created with mode 0777 filtered by the process umask. This matters because
+  the staging directory is renamed into place as the cached checkpoint
+  directory, which must stay traversable in shared caches.
+
+  Args:
+    target_dir: Directory whose parent receives the new directory.
+    kind: Short label embedded in the directory name (e.g. `'staging'`).
+
+  Returns:
+    Path of the newly created, empty directory.
+
+  Raises:
+    FileExistsError: If no unused directory name could be found.
+  """
+  for _ in range(_MAX_UNIQUE_NAME_ATTEMPTS):
+    dir_path = _random_sibling_path(target_dir, kind)
+    try:
+      os.mkdir(dir_path, 0o777)
+    except FileExistsError:
+      continue
+    return dir_path
+  raise FileExistsError(
+      f'Could not create a unique {kind} directory next to {target_dir}.'
+  )
+
+
 def download_file(
     url: str,
     destination: epath.Path,
@@ -107,24 +181,16 @@ def download_file(
 
   temp_destination: epath.Path | None = None
   try:
-    with (
-        urllib.request.urlopen(req, timeout=timeout) as response,
-        tempfile.NamedTemporaryFile(
-            mode='wb',
-            dir=str(destination.parent),
-            prefix=f'.{destination.name}.',
-            suffix='.tmp',
-            delete=False,
-        ) as out_f,
-    ):
-      temp_destination = epath.Path(out_f.name)
-      bytes_read = 0
-      while True:
-        chunk = response.read(64 * 1024)
-        if not chunk:
-          break
-        out_f.write(chunk)
-        bytes_read += len(chunk)
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+      temp_destination, out_f = _create_exclusive_temp_file(destination)
+      with out_f:
+        bytes_read = 0
+        while True:
+          chunk = response.read(64 * 1024)
+          if not chunk:
+            break
+          out_f.write(chunk)
+          bytes_read += len(chunk)
 
       content_length_header = response.headers.get('Content-Length')
       if content_length_header is not None:
@@ -165,12 +231,7 @@ def extract_tar_gz(archive_path: epath.Path, target_dir: epath.Path) -> None:
 def create_staging_dir(target_dir: epath.Path) -> epath.Path:
   """Creates a unique sibling staging directory for atomic checkpoint writes."""
   target_dir.parent.mkdir(parents=True, exist_ok=True)
-  return epath.Path(
-      tempfile.mkdtemp(
-          dir=str(target_dir.parent),
-          prefix=f'.{target_dir.name}.staging.',
-      )
-  )
+  return _create_exclusive_dir(target_dir, 'staging')
 
 
 def commit_staged_dir(

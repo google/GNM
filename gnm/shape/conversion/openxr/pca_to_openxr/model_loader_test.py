@@ -19,6 +19,7 @@ import http.client
 import importlib
 import io
 import os
+import stat
 import types
 from typing import Any, cast
 from unittest import mock
@@ -372,6 +373,54 @@ class ModelLoaderTest(parameterized.TestCase):
         )
     target_dir = cache_dir / 'mappers' / 'openxr' / 'http' / spec.remote_subdir
     self.assertFalse(target_dir.exists())
+
+  def test_http_download_cached_permissions_follow_umask(self):
+    if os.name == 'nt':
+      self.skipTest('POSIX permission bits are not meaningful on Windows.')
+    spec = _make_spec()
+
+    def fake_urlopen(request: urllib.request.Request, timeout: int = 120):
+      del request, timeout
+      return _FakeHTTPResponse(b'payload')
+
+    for umask, file_mode, dir_mode in (
+        (0o022, 0o644, 0o755),
+        (0o002, 0o664, 0o775),
+    ):
+      with self.subTest(umask=oct(umask)):
+        cache_dir = epath.Path(self.create_tempdir().full_path)
+        old_umask = os.umask(umask)
+        try:
+          with (
+              mock.patch.object(
+                  catalog,
+                  'get_openxr_expression_mapper_spec',
+                  autospec=True,
+                  return_value=spec,
+              ),
+              mock.patch.object(
+                  urllib.request,
+                  'urlopen',
+                  autospec=True,
+                  side_effect=fake_urlopen,
+              ),
+          ):
+            resolved_dir = model_loader.resolve_openxr_mapper_dir_from_remote(
+                _first_configured_major_version(),
+                source=gnm_shape_specs.GNMRemoteSource.HTTP,
+                cache_dir=cache_dir,
+            )
+        finally:
+          os.umask(old_umask)
+        self.assertEqual(
+            stat.S_IMODE(os.stat(resolved_dir).st_mode), dir_mode
+        )
+        for filename in spec.remote_files:
+          self.assertEqual(
+              stat.S_IMODE(os.stat(resolved_dir / filename).st_mode),
+              file_mode,
+          )
+        self.assertEmpty(list(resolved_dir.parent.glob('.*')))
 
   def test_http_download_rejects_truncated_response(self):
     cache_dir = epath.Path(self.create_tempdir().full_path)
