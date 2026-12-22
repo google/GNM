@@ -183,7 +183,8 @@ class OSSDataLoadersTest(parameterized.TestCase):
             oss_data_loaders._download_file(url, dest_path)
         finally:
           os.umask(old_umask)
-        self.assertEqual(stat.S_IMODE(dest_path.stat().st_mode), expected_mode)
+        mode = stat.S_IMODE(os.stat(dest_path).st_mode)
+        self.assertEqual(mode, expected_mode)
 
   def test_download_file_truncated_response_is_not_cached(self):
     dest_path = self.temp_dir / 'truncated_model.npz'
