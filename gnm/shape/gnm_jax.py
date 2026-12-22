@@ -45,6 +45,7 @@ from etils import enp
 from gnm.shape import gnm_landmarks
 from gnm.shape import gnm_xnp
 from gnm.shape.data.versions import gnm_specs
+import jax
 import jax.numpy as jnp
 import jaxtyping as jt
 
@@ -172,7 +173,11 @@ class GNM(gnm_xnp.GNM):
     )
 
     normal_magnitudes = jnp.linalg.norm(vertex_normals, axis=-1, keepdims=True)
-    if jnp.any(jnp.isclose(normal_magnitudes, 0.0)):
+    # The check reads concrete values, so it is skipped under `jax.jit`, where
+    # `normal_magnitudes` is a tracer that cannot be converted to a bool.
+    if not isinstance(normal_magnitudes, jax.core.Tracer) and jnp.any(
+        jnp.isclose(normal_magnitudes, 0.0)
+    ):
       logging.warning(
           "Some vertex normals have zero magnitude. This is unexpected and"
           " likely indicates triangle collapse."
