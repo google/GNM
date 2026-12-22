@@ -94,6 +94,26 @@ class OSSDataLoadersTest(parameterized.TestCase):
           epath.Path('/custom/xdg/cache/gnm/models'),
       )
 
+    with mock.patch.dict(
+        os.environ,
+        {'GNM_CACHE_DIR': '~/custom-gnm-cache'},
+        clear=True,
+    ):
+      self.assertEqual(
+          oss_data_loaders.get_default_gnm_cache_dir(),
+          epath.Path(os.path.expanduser('~/custom-gnm-cache')),
+      )
+
+    with mock.patch.dict(
+        os.environ,
+        {'XDG_CACHE_HOME': '~/.custom-xdg'},
+        clear=True,
+    ):
+      self.assertEqual(
+          oss_data_loaders.get_default_gnm_cache_dir(),
+          epath.Path(os.path.expanduser('~/.custom-xdg')) / 'gnm' / 'models',
+      )
+
   def test_download_file_success(self):
     dest_path = self.temp_dir / 'downloaded_model.npz'
     mock_response = io.BytesIO(self.dummy_npz_bytes)

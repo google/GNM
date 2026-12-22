@@ -42,9 +42,9 @@ DEFAULT_HF_CDN_BASE_URL = (
 def get_default_gnm_cache_dir() -> epath.Path:
   """Returns the default directory for caching downloaded GNM models."""
   if env_cache := os.getenv('GNM_CACHE_DIR'):
-    return epath.Path(env_cache)
+    return epath.Path(os.path.expanduser(env_cache))
   if xdg_cache := os.getenv('XDG_CACHE_HOME'):
-    return epath.Path(xdg_cache) / 'gnm' / 'models'
+    return epath.Path(os.path.expanduser(xdg_cache)) / 'gnm' / 'models'
   return epath.Path(os.path.expanduser('~/.cache/gnm/models'))
 
 
