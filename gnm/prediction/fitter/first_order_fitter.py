@@ -14,9 +14,11 @@
 
 """First-order multi-stage optimization fitter for GNM fitting."""
 
+import collections
+from collections.abc import Mapping
 import dataclasses
 import logging
-from typing import cast
+from typing import Final, cast
 
 from gnm.prediction.fitter import collection as collection_module
 from gnm.prediction.fitter import early_stopping
@@ -36,6 +38,9 @@ import jax
 import jaxtyping as jt
 import numpy as np
 import optax
+
+
+_MAX_COMPILED_STEP_CACHE_SIZE: Final[int] = 32
 
 
 @pytree.pytree_dataclass
@@ -60,6 +65,15 @@ class FirstOrderFitter(base_module.Processor):
       default_factory=loggers_module.NoOpLogger, pytree_node=False
   )
   verbose: bool = pytree.field(default=False, pytree_node=False)
+  _compiled_step_cache: collections.OrderedDict[
+      tuple[object, ...], opt_module.CompiledStepFn
+  ] = pytree.field(
+      default_factory=collections.OrderedDict,
+      init=False,
+      repr=False,
+      compare=False,
+      pytree_node=False,
+  )
 
   def __post_init__(self) -> None:
     """Normalizes stage/loss/metric tuples and resolves the active logger."""
@@ -207,12 +221,26 @@ class FirstOrderFitter(base_module.Processor):
     )
     optimizer_state = opt_transform.init(cast(optax.Params, parameters))
 
-    step_fn = opt_module.StepFn(
-        forward_fn=self.forward_fn,
-        losses=active_losses,
-        optimizer_transform=opt_transform,
-        collection=collection,
-        metrics=self.metrics,
+    (
+        collection_treedef,
+        collection_is_array,
+        collection_static_leaves,
+        collection_arrays,
+    ) = opt_module.split_collection_arrays(collection)
+    param_labels = opt_module.create_param_labels(
+        stage_config=stage_config,
+        params=parameters,
+    )
+    compiled_step = self._get_or_compile_step_fn(
+        stage_config=stage_config,
+        active_losses=active_losses,
+        opt_transform=opt_transform,
+        param_labels=param_labels,
+        params=parameters,
+        collection_treedef=collection_treedef,
+        collection_is_array=collection_is_array,
+        collection_static_leaves=collection_static_leaves,
+        collection_arrays=collection_arrays,
     )
 
     sampler = stage_config.sampler.setup(
@@ -254,8 +282,12 @@ class FirstOrderFitter(base_module.Processor):
       self.logger.on_step_start(stage_index, executed_step, current_params)
 
       sampled_indices = sampler(step_index)
-      step_output_result, optimizer_state = step_fn(
-          current_params, optimizer_state, step_index, sampled_indices
+      step_output_result, optimizer_state = compiled_step(
+          collection_arrays,
+          current_params,
+          optimizer_state,
+          step_index,
+          sampled_indices,
       )
       current_params = step_output_result.parameters
       last_step_output = step_output_result
@@ -342,3 +374,130 @@ class FirstOrderFitter(base_module.Processor):
         converged=converged,
         final_metrics=final_metrics,
     )
+
+  def _get_or_compile_step_fn(
+      self,
+      *,
+      stage_config: opt_module.StageConfig,
+      active_losses: tuple[base_losses.LossTerm, ...],
+      opt_transform: optax.GradientTransformation,
+      param_labels: optax.Params,
+      params: param_module.FittingParameters,
+      collection_treedef: jax.tree_util.PyTreeDef,
+      collection_is_array: tuple[bool, ...],
+      collection_static_leaves: tuple[object, ...],
+      collection_arrays: tuple[object, ...],
+  ) -> opt_module.CompiledStepFn:
+    """Returns a cached JIT-compiled step function keyed on static config."""
+    cache_key = _build_step_cache_key(
+        stage_config=stage_config,
+        active_losses=active_losses,
+        param_labels=param_labels,
+        params=params,
+        collection_treedef=collection_treedef,
+        collection_is_array=collection_is_array,
+        collection_static_leaves=collection_static_leaves,
+        collection_arrays=collection_arrays,
+    )
+    if cache_key is not None:
+      cached = self._compiled_step_cache.get(cache_key)
+      if cached is not None:
+        self._compiled_step_cache.move_to_end(cache_key)
+        return cached
+
+    compiled = opt_module.compile_step_fn(
+        forward_fn=self.forward_fn,
+        losses=active_losses,
+        optimizer_transform=opt_transform,
+        metrics=self.metrics,
+        collection_treedef=collection_treedef,
+        collection_is_array=collection_is_array,
+        collection_static_leaves=collection_static_leaves,
+    )
+    if cache_key is not None:
+      self._compiled_step_cache[cache_key] = compiled
+      while len(self._compiled_step_cache) > _MAX_COMPILED_STEP_CACHE_SIZE:
+        self._compiled_step_cache.popitem(last=False)
+    return compiled
+
+
+def _canonicalize_value(value: object) -> object:
+  """Converts nested mappings/sequences into hashable, type-tagged tuples."""
+  if isinstance(value, Mapping):
+    items = [
+        (_canonicalize_value(k), _canonicalize_value(v))
+        for k, v in value.items()
+    ]
+    return ("mapping", tuple(sorted(items, key=repr)))
+  if isinstance(value, (list, tuple)):
+    return (type(value), tuple(_canonicalize_value(item) for item in value))
+  return (type(value), value)
+
+
+def _array_specs(leaves: tuple[object, ...] | list[object]) -> tuple[
+    tuple[tuple[int, ...], str], ...
+]:
+  """Returns `(shape, dtype_str)` tuples for array leaves."""
+  return tuple(
+      (tuple(int(dim) for dim in np.shape(leaf)), str(leaf.dtype))
+      for leaf in leaves
+      if isinstance(leaf, (jax.Array, np.ndarray))
+  )
+
+
+def _build_step_cache_key(
+    *,
+    stage_config: opt_module.StageConfig,
+    active_losses: tuple[base_losses.LossTerm, ...],
+    param_labels: optax.Params,
+    params: param_module.FittingParameters,
+    collection_treedef: jax.tree_util.PyTreeDef,
+    collection_is_array: tuple[bool, ...],
+    collection_static_leaves: tuple[object, ...],
+    collection_arrays: tuple[object, ...],
+) -> tuple[object, ...] | None:
+  """Builds a hashable cache key for a compiled step function, or `None`."""
+  if any(type(x).__hash__ is object.__hash__ for x in collection_static_leaves):
+    return None
+  loss_leaves, loss_treedef = jax.tree_util.tree_flatten(active_losses)
+  loss_signature = tuple(
+      (
+          "array",
+          id(leaf),
+          tuple(int(dim) for dim in leaf.shape),
+          str(leaf.dtype),
+      )
+      if isinstance(leaf, (jax.Array, np.ndarray))
+      else _canonicalize_value(leaf)
+      for leaf in loss_leaves
+  )
+  param_leaves, params_treedef = jax.tree_util.tree_flatten(params)
+  params_array_specs = _array_specs(param_leaves)
+  label_leaves, labels_treedef = jax.tree_util.tree_flatten(param_labels)
+
+  key = (
+      (type(stage_config.optimizer), stage_config.optimizer),
+      _canonicalize_value(stage_config.learning_rate),
+      _canonicalize_value(stage_config.overrides),
+      tuple(stage_config.disabled_terms),
+      (
+          None
+          if stage_config.trainable_keys is None
+          else tuple(stage_config.trainable_keys)
+      ),
+      labels_treedef,
+      tuple(label_leaves),
+      params_treedef,
+      params_array_specs,
+      loss_treedef,
+      loss_signature,
+      collection_treedef,
+      collection_is_array,
+      tuple(_canonicalize_value(leaf) for leaf in collection_static_leaves),
+      _array_specs(collection_arrays),
+  )
+  try:
+    hash(key)
+  except TypeError:
+    return None
+  return key

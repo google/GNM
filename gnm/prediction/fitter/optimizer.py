@@ -34,6 +34,7 @@ from gnm.prediction.fitter.metrics import base as metrics_module
 import jax
 import jax.numpy as jnp
 import jaxtyping as jt
+import numpy as np
 import optax
 
 OptimizerFactory: TypeAlias = Callable[
@@ -44,6 +45,17 @@ StageOverrideLeaf: TypeAlias = float | int | bool | str | kernels.Robustifier
 StageOverrideValue: TypeAlias = (
     StageOverrideLeaf | Mapping[str, StageOverrideLeaf]
 )
+
+CompiledStepFn: TypeAlias = Callable[
+    [
+        tuple[object, ...],
+        param_module.FittingParameters,
+        optax.OptState,
+        int,
+        sampling_module.SampledIndices | None,
+    ],
+    tuple[results_module.StepOutput, optax.OptState],
+]
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -255,6 +267,30 @@ def apply_stage_parameter_overrides(
   return pytree.replace_by_path(params, param_overrides)
 
 
+def create_param_labels(
+    *,
+    stage_config: StageConfig,
+    params: param_module.FittingParameters,
+) -> optax.Params:
+  """Builds the `"train"` / `"freeze"` Optax parameter label tree."""
+  configured_params = apply_stage_parameter_overrides(params, stage_config)
+  if isinstance(configured_params, parameter_container.ParameterContainer):
+    optimize_mask = configured_params.create_mask(
+        trainable_keys=stage_config.trainable_keys
+    )
+  else:
+    optimize_mask = param_module.optimize_mask_from_parameter_tree(
+        configured_params
+    )
+  return jax.tree.unflatten(
+      jax.tree.structure(params),
+      [
+          "train" if is_active else "freeze"
+          for is_active in jax.tree.leaves(optimize_mask)
+      ],
+  )
+
+
 def create_stage_optimizer(
     *,
     stage_config: StageConfig,
@@ -271,26 +307,213 @@ def create_stage_optimizer(
     `trainable_keys`, wrapped with `freeze_zero_grads`.
   """
   inner_optimizer = freeze_zero_grads(stage_config.get_optimizer())
-  configured_params = apply_stage_parameter_overrides(params, stage_config)
-  if isinstance(configured_params, parameter_container.ParameterContainer):
-    optimize_mask = configured_params.create_mask(
-        trainable_keys=stage_config.trainable_keys
-    )
-  else:
-    optimize_mask = param_module.optimize_mask_from_parameter_tree(
-        configured_params
-    )
-  param_labels = jax.tree.unflatten(
-      jax.tree.structure(params),
-      [
-          "train" if is_active else "freeze"
-          for is_active in jax.tree.leaves(optimize_mask)
-      ],
-  )
+  param_labels = create_param_labels(stage_config=stage_config, params=params)
   return optax.multi_transform(
       {"train": inner_optimizer, "freeze": optax.set_to_zero()},
       param_labels=param_labels,
   )
+
+
+def split_collection_arrays(
+    collection: collection_module.Collection,
+) -> tuple[
+    jax.tree_util.PyTreeDef,
+    tuple[bool, ...],
+    tuple[object, ...],
+    tuple[object, ...],
+]:
+  """Splits a collection PyTree into static structure/leaves and array leaves.
+
+  Args:
+    collection: Observation collection to partition.
+
+  Returns:
+    A tuple `(treedef, is_array_flags, static_leaves, array_leaves)` where
+    `array_leaves` contains all JAX/NumPy array leaves in traversal order and
+    `static_leaves` contains all non-array leaves in traversal order.
+  """
+  leaves, treedef = jax.tree_util.tree_flatten(collection)
+  is_array_flags: list[bool] = []
+  static_leaves: list[object] = []
+  array_leaves: list[object] = []
+  for leaf in leaves:
+    if isinstance(leaf, (jax.Array, np.ndarray)):
+      is_array_flags.append(True)
+      array_leaves.append(leaf)
+    else:
+      is_array_flags.append(False)
+      static_leaves.append(leaf)
+  return (
+      treedef,
+      tuple(is_array_flags),
+      tuple(static_leaves),
+      tuple(array_leaves),
+  )
+
+
+def _unflatten_collection(
+    treedef: jax.tree_util.PyTreeDef,
+    is_array_flags: tuple[bool, ...],
+    static_leaves: tuple[object, ...],
+    array_leaves: tuple[object, ...],
+) -> collection_module.Collection:
+  """Rebuilds a collection PyTree from partitioned static and array leaves."""
+  static_iter = iter(static_leaves)
+  array_iter = iter(array_leaves)
+  rebuilt_leaves = [
+      next(array_iter) if is_array else next(static_iter)
+      for is_array in is_array_flags
+  ]
+  return jax.tree_util.tree_unflatten(treedef, rebuilt_leaves)
+
+
+def _evaluate_loss_for_collection(
+    *,
+    forward_fn: forward_module.ForwardFn,
+    losses: tuple[base_losses.LossTerm, ...],
+    collection: collection_module.Collection,
+    eval_params: param_module.FittingParameters,
+    sampled_indices: sampling_module.SampledIndices | None = None,
+    step_index: int = 0,
+) -> tuple[
+    jt.Float[jt.Array, ""],
+    tuple[
+        dict[str, jt.Float[jt.Array, ""]],
+        forward_module.ForwardOutput,
+        context_module.FittingContext,
+    ],
+]:
+  """Evaluates forward pass, context, and losses on an optional slice."""
+  sampled_params = eval_params[sampled_indices]
+  sampled_collection = collection[sampled_indices]
+  broadcast_params = sampled_params.broadcast_to(
+      sampled_collection.batch_shape
+  )
+
+  forward_out = forward_fn(broadcast_params, sampled_collection)
+
+  fitting_context = context_module.FittingContext(
+      collection=sampled_collection,
+      parameters=broadcast_params,
+      forward_output=forward_out,
+      step=step_index,
+  )
+  loss_output = composite.compute_total_loss(losses, fitting_context)
+  return loss_output.total_loss, (
+      dict(loss_output.loss_terms),
+      forward_out,
+      fitting_context,
+  )
+
+
+def _step_for_collection(
+    *,
+    forward_fn: forward_module.ForwardFn,
+    losses: tuple[base_losses.LossTerm, ...],
+    optimizer_transform: optax.GradientTransformation,
+    metrics: tuple[metrics_module.Metric, ...],
+    collection: collection_module.Collection,
+    params: param_module.FittingParameters,
+    opt_state: optax.OptState,
+    step_index: int = 0,
+    sampled_indices: sampling_module.SampledIndices | None = None,
+) -> tuple[results_module.StepOutput, optax.OptState]:
+  """Computes loss, gradients, metrics, and updates for one step."""
+
+  def loss_eval_fn(step_params: param_module.FittingParameters):
+    total_loss, (loss_dict, forward_out, _) = _evaluate_loss_for_collection(
+        forward_fn=forward_fn,
+        losses=losses,
+        collection=collection,
+        eval_params=step_params,
+        sampled_indices=sampled_indices,
+        step_index=step_index,
+    )
+    return total_loss, (loss_dict, forward_out)
+
+  (total_loss, (loss_dict, forward_out)), grads = jax.value_and_grad(
+      loss_eval_fn, has_aux=True
+  )(params)
+
+  metrics_dict: dict[str, jt.Float[jt.Array, ""]] = {}
+  if metrics:
+    sampled_params = params[sampled_indices]
+    sampled_collection = collection[sampled_indices]
+    broadcast_params = sampled_params.broadcast_to(
+        sampled_collection.batch_shape
+    )
+    eval_context = context_module.FittingContext(
+        collection=sampled_collection,
+        parameters=broadcast_params,
+        forward_output=forward_out,
+        step=step_index,
+    )
+    for metric_item in metrics:
+      metrics_dict[metric_item.name] = metric_item(
+          broadcast_params, eval_context
+      )
+
+  optax_params = cast(optax.Params, params)
+  updates, new_opt_state = optimizer_transform.update(
+      cast(optax.Updates, grads), opt_state, optax_params
+  )
+  new_params = optax.apply_updates(optax_params, updates)
+
+  output_container = results_module.StepOutput(
+      parameters=cast(param_module.FittingParameters, new_params),
+      losses=loss_dict,
+      total_loss=total_loss,
+      metrics=metrics_dict,
+      step=step_index,
+  )
+  return output_container, new_opt_state
+
+
+def compile_step_fn(
+    *,
+    forward_fn: forward_module.ForwardFn,
+    losses: tuple[base_losses.LossTerm, ...],
+    optimizer_transform: optax.GradientTransformation,
+    metrics: Sequence[metrics_module.Metric],
+    collection_treedef: jax.tree_util.PyTreeDef,
+    collection_is_array: tuple[bool, ...],
+    collection_static_leaves: tuple[object, ...],
+) -> CompiledStepFn:
+  """Returns a JIT-compiled step function taking collection arrays as input.
+
+  Unlike `StepFn`, the returned callable does not close over any observation
+  array values, so repeated fits with updated observations (and identical
+  static structure and array shapes/dtypes) reuse the compiled XLA executable.
+  """
+  normalized_losses = tuple(losses)
+  normalized_metrics = tuple(metrics)
+
+  def _step_with_arrays(
+      collection_arrays: tuple[object, ...],
+      params: param_module.FittingParameters,
+      opt_state: optax.OptState,
+      step_index: int = 0,
+      sampled_indices: sampling_module.SampledIndices | None = None,
+  ) -> tuple[results_module.StepOutput, optax.OptState]:
+    rebuilt_collection = _unflatten_collection(
+        collection_treedef,
+        collection_is_array,
+        collection_static_leaves,
+        collection_arrays,
+    )
+    return _step_for_collection(
+        forward_fn=forward_fn,
+        losses=normalized_losses,
+        optimizer_transform=optimizer_transform,
+        metrics=normalized_metrics,
+        collection=rebuilt_collection,
+        params=params,
+        opt_state=opt_state,
+        step_index=step_index,
+        sampled_indices=sampled_indices,
+    )
+
+  return jax.jit(_step_with_arrays)
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -344,25 +567,13 @@ class StepFn:
       ],
   ]:
     """Evaluates forward pass, context, and losses on an optional slice."""
-    sampled_params = eval_params[sampled_indices]
-    sampled_collection = self.collection[sampled_indices]
-    broadcast_params = sampled_params.broadcast_to(
-        sampled_collection.batch_shape
-    )
-
-    forward_out = self.forward_fn(broadcast_params, sampled_collection)
-
-    fitting_context = context_module.FittingContext(
-        collection=sampled_collection,
-        parameters=broadcast_params,
-        forward_output=forward_out,
-        step=step_index,
-    )
-    loss_output = composite.compute_total_loss(self.losses, fitting_context)
-    return loss_output.total_loss, (
-        dict(loss_output.loss_terms),
-        forward_out,
-        fitting_context,
+    return _evaluate_loss_for_collection(
+        forward_fn=self.forward_fn,
+        losses=self.losses,
+        collection=self.collection,
+        eval_params=eval_params,
+        sampled_indices=sampled_indices,
+        step_index=step_index,
     )
 
   def __call__(
@@ -383,49 +594,17 @@ class StepFn:
       sampled_indices: sampling_module.SampledIndices | None = None,
   ) -> tuple[results_module.StepOutput, optax.OptState]:
     """Computes loss, gradients, metrics, and updates for one step."""
-
-    def loss_eval_fn(step_params: param_module.FittingParameters):
-      total_loss, (loss_dict, forward_out, _) = self.evaluate_loss(
-          step_params, sampled_indices=sampled_indices, step_index=step_index
-      )
-      return total_loss, (loss_dict, forward_out)
-
-    (total_loss, (loss_dict, forward_out)), grads = jax.value_and_grad(
-        loss_eval_fn, has_aux=True
-    )(params)
-
-    metrics_dict: dict[str, jt.Float[jt.Array, ""]] = {}
-    if self.metrics:
-      sampled_params = params[sampled_indices]
-      sampled_collection = self.collection[sampled_indices]
-      broadcast_params = sampled_params.broadcast_to(
-          sampled_collection.batch_shape
-      )
-      eval_context = context_module.FittingContext(
-          collection=sampled_collection,
-          parameters=broadcast_params,
-          forward_output=forward_out,
-          step=step_index,
-      )
-      for metric_item in self.metrics:
-        metrics_dict[metric_item.name] = metric_item(
-            broadcast_params, eval_context
-        )
-
-    optax_params = cast(optax.Params, params)
-    updates, new_opt_state = self.optimizer_transform.update(
-        cast(optax.Updates, grads), opt_state, optax_params
+    return _step_for_collection(
+        forward_fn=self.forward_fn,
+        losses=self.losses,
+        optimizer_transform=self.optimizer_transform,
+        metrics=tuple(self.metrics),
+        collection=self.collection,
+        params=params,
+        opt_state=opt_state,
+        step_index=step_index,
+        sampled_indices=sampled_indices,
     )
-    new_params = optax.apply_updates(optax_params, updates)
-
-    output_container = results_module.StepOutput(
-        parameters=cast(param_module.FittingParameters, new_params),
-        losses=loss_dict,
-        total_loss=total_loss,
-        metrics=metrics_dict,
-        step=step_index,
-    )
-    return output_container, new_opt_state
 
 
 def _is_param_or_masked_leaf(node: object) -> bool:
