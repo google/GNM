@@ -31,7 +31,9 @@ from gnm import gnm_specs
 from gnm.shape import gnm_shape_specs
 from gnm.shape.conversion.openxr.pca_to_openxr import catalog
 
-DEFAULT_HF_CDN_BASE_URL = 'https://huggingface.co/{repo_id}/resolve/main'
+DEFAULT_HF_CDN_BASE_URL = (
+    'https://huggingface.co/{repo_id}/resolve/{revision}'
+)
 _ALLOWED_AUTH_HOSTS = frozenset({'huggingface.co'})
 _AUTH_TOKEN_ENV_VARS = ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN')
 
@@ -296,7 +298,9 @@ def _resolve_via_http(
   if not force_download and _is_mapper_dir_ready(target_dir, spec):
     return target_dir
 
-  cdn_base = DEFAULT_HF_CDN_BASE_URL.format(repo_id=spec.hf_repo_id)
+  cdn_base = DEFAULT_HF_CDN_BASE_URL.format(
+      repo_id=spec.hf_repo_id, revision=spec.hf_revision
+  )
   staging_dir = _create_staging_dir(target_dir)
   try:
     for filename in spec.remote_files:
@@ -337,7 +341,7 @@ def _resolve_via_huggingface(
         downloaded_str = huggingface_hub.hf_hub_download(
             repo_id=spec.hf_repo_id,
             filename=hf_remote_path,
-            revision='main',
+            revision=spec.hf_revision,
             cache_dir=hf_hub_cache,
             force_download=force_download,
         )

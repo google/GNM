@@ -153,6 +153,41 @@ class CatalogTest(parameterized.TestCase):
     self.assertEqual(spec.remote_spec.files, ('metadata.json', 'model.tflite'))
     self.assertEqual(spec.cache_subdir, 'v4_0/gmr/head/vit_large')
 
+  @parameterized.named_parameters(
+      ('http', gnm_shape_specs.GNMRemoteSource.HTTP),
+      ('huggingface', gnm_shape_specs.GNMRemoteSource.HUGGING_FACE),
+      ('kaggle', gnm_shape_specs.GNMRemoteSource.KAGGLE),
+  )
+  def test_every_released_file_has_sha256(
+      self, source: gnm_shape_specs.GNMRemoteSource
+  ):
+    for spec in (
+        *catalog.list_landmark_model_specs(source=source),
+        *catalog.list_gmr_model_specs(source=source),
+    ):
+      with self.subTest(spec.cache_subdir):
+        assert isinstance(spec.remote_spec, catalog.OSSRemoteSpec)
+        self.assertSameElements(
+            spec.remote_spec.sha256_by_file, spec.remote_spec.files
+        )
+        for digest in spec.remote_spec.sha256_by_file.values():
+          self.assertRegex(digest, r'^[0-9a-f]{64}$')
+
+  @parameterized.named_parameters(
+      ('http', gnm_shape_specs.GNMRemoteSource.HTTP),
+      ('huggingface', gnm_shape_specs.GNMRemoteSource.HUGGING_FACE),
+  )
+  def test_huggingface_specs_pin_commit_revision(
+      self, source: gnm_shape_specs.GNMRemoteSource
+  ):
+    for spec in (
+        *catalog.list_landmark_model_specs(source=source),
+        *catalog.list_gmr_model_specs(source=source),
+    ):
+      with self.subTest(spec.cache_subdir):
+        assert isinstance(spec.remote_spec, catalog.HuggingFaceRepoSpec)
+        self.assertRegex(spec.remote_spec.revision, r'^[0-9a-f]{40}$')
+
   def test_get_landmark_model_spec_unregistered_raises(self):
     with self.assertRaises(ValueError):
       catalog.get_landmark_model_spec(

@@ -22,6 +22,7 @@ https://github.com/google/GNM.
 
 # pylint: disable=protected-access
 
+import hashlib
 import importlib
 import os
 from typing import Any
@@ -30,12 +31,13 @@ import urllib.request
 from absl import logging
 from etils import epath
 from gnm.shape import gnm_data_loader
+from gnm.shape.data.versions import gnm_models_catalog
 from gnm.shape.data.versions import gnm_specs
 
 DEFAULT_KAGGLE_HANDLE_PREFIX = 'google/gnm-{major}/other'
 DEFAULT_HF_REPO = 'google/gnm-{major}'
 DEFAULT_HF_CDN_BASE_URL = (
-    'https://huggingface.co/google/gnm-{major}/resolve/main'
+    'https://huggingface.co/google/gnm-{major}/resolve/{revision}'
 )
 
 
@@ -48,12 +50,46 @@ def get_default_gnm_cache_dir() -> epath.Path:
   return epath.Path(os.path.expanduser('~/.cache/gnm/models'))
 
 
+def _verify_sha256(file_path: epath.Path, expected_sha256: str | None) -> None:
+  """Raises `ValueError` if `file_path` does not match `expected_sha256`.
+
+  Args:
+    file_path: File to verify.
+    expected_sha256: Expected hex digest, or `None` to skip verification.
+  """
+  if expected_sha256 is None:
+    return
+  with file_path.open('rb') as f:
+    actual_sha256 = hashlib.file_digest(f, 'sha256').hexdigest()
+  if actual_sha256 != expected_sha256:
+    raise ValueError(
+        f'SHA-256 checksum mismatch for {file_path}: expected'
+        f' {expected_sha256}, got {actual_sha256}.'
+    )
+
+
+def _is_cached_file_valid(
+    cached_file: epath.Path, expected_sha256: str | None
+) -> bool:
+  """Returns whether `cached_file` exists and matches `expected_sha256`."""
+  if not cached_file.exists():
+    return False
+  try:
+    _verify_sha256(cached_file, expected_sha256)
+  except ValueError as err:
+    logging.warning('Ignoring cached model file: %s', err)
+    return False
+  return True
+
+
 def _download_file(
     url: str,
     destination: epath.Path,
     timeout: int = 120,
+    *,
+    expected_sha256: str | None = None,
 ) -> epath.Path:
-  """Downloads a remote file via HTTP/HTTPS to a destination path atomically."""
+  """Downloads and verifies a remote file to a destination path atomically."""
   destination.parent.mkdir(parents=True, exist_ok=True)
   temp_destination = destination.with_suffix(
       f'{destination.suffix}.tmp.{os.getpid()}'
@@ -73,6 +109,7 @@ def _download_file(
         if not chunk:
           break
         out_f.write(chunk)
+    _verify_sha256(temp_destination, expected_sha256)
   except Exception:
     if temp_destination.exists():
       temp_destination.unlink()
@@ -93,13 +130,23 @@ def _resolve_remote_model_file(
   major_tag = version_dir_name.split('_', maxsplit=1)[0]
   model_file_name = gnm_data_loader._get_model_filename(version, variant)
   cached_file = cache_dir / version_dir_name / model_file_name
-  if cached_file.exists() and not force_download:
+  expected_sha256 = gnm_models_catalog.SHA256_BY_MODEL_FILE.get(
+      f'{version_dir_name}/{model_file_name}'
+  )
+  if not force_download and _is_cached_file_valid(cached_file, expected_sha256):
     return cached_file
 
-  cdn_base = DEFAULT_HF_CDN_BASE_URL.format(major=major_tag)
+  cdn_base = DEFAULT_HF_CDN_BASE_URL.format(
+      major=major_tag,
+      revision=gnm_models_catalog.HF_REVISION_BY_VERSION[version_dir_name],
+  )
   cdn_url = f'{cdn_base}/{version_dir_name}/{model_file_name}'
   try:
-    return _download_file(cdn_url, cached_file)
+    return _download_file(
+        cdn_url, cached_file, expected_sha256=expected_sha256
+    )
+  except ValueError:
+    raise
   except Exception as e:
     raise FileNotFoundError(
         f'Could not download GNM model file for version {version} and variant'
@@ -119,7 +166,8 @@ def _resolve_huggingface_model_file(
   model_file_name = gnm_data_loader._get_model_filename(version, variant)
   filename = f'{version_dir_name}/{model_file_name}'
   effective_repo_id = f'google/gnm-{major_tag}'
-  revision = 'main'
+  revision = gnm_models_catalog.HF_REVISION_BY_VERSION[version_dir_name]
+  expected_sha256 = gnm_models_catalog.SHA256_BY_MODEL_FILE.get(filename)
 
   try:
     huggingface_hub = importlib.import_module('huggingface_hub')
@@ -130,17 +178,25 @@ def _resolve_huggingface_model_file(
         cache_dir=str(cache_dir),
         force_download=force_download,
     )
-    return epath.Path(downloaded_path)
+    model_file = epath.Path(downloaded_path)
+    _verify_sha256(model_file, expected_sha256)
+    return model_file
   except ImportError:
     cdn_url = (
         f'https://huggingface.co/{effective_repo_id}/resolve/{revision}/'
         f'{filename}'
     )
     cached_file = cache_dir / effective_repo_id.replace('/', '_') / filename
-    if cached_file.exists() and not force_download:
+    if not force_download and _is_cached_file_valid(
+        cached_file, expected_sha256
+    ):
       return cached_file
     try:
-      return _download_file(cdn_url, cached_file)
+      return _download_file(
+          cdn_url, cached_file, expected_sha256=expected_sha256
+      )
+    except ValueError:
+      raise
     except Exception as e:
       raise FileNotFoundError(
           f'Could not download GNM model file for version {version} and variant'
@@ -178,6 +234,12 @@ def _resolve_kaggle_model_file(
   result_path = epath.Path(downloaded_path)
   if result_path.is_dir():
     result_path = result_path / model_file_name
+  _verify_sha256(
+      result_path,
+      gnm_models_catalog.SHA256_BY_MODEL_FILE.get(
+          f'{version_dir_name}/{model_file_name}'
+      ),
+  )
   return result_path
 
 
@@ -205,7 +267,8 @@ def load_model_from_remote(
   Raises:
     ImportError: If the required SDK is not installed (for Kaggle).
     FileNotFoundError: If the model file cannot be downloaded.
-    ValueError: If validation of the model data fails or source is invalid.
+    ValueError: If SHA-256 verification or validation of the model data fails,
+      or source is invalid.
   """
   cache_path = (
       epath.Path(cache_dir)
