@@ -41,7 +41,10 @@ class CatalogTest(absltest.TestCase):
             catalog.MAPPER_TFLITE_FILENAME,
         ),
     )
-    self.assertEmpty(spec.sha256_by_file)
+    self.assertRegex(spec.hf_revision, r'^[0-9a-f]{40}$')
+    self.assertSameElements(spec.sha256_by_file, spec.remote_files)
+    for digest in spec.sha256_by_file.values():
+      self.assertRegex(digest, r'^[0-9a-f]{64}$')
 
   def test_list_specs_contains_v4(self):
     specs = catalog.list_openxr_expression_mapper_specs()
