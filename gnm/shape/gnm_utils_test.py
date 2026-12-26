@@ -19,6 +19,7 @@
 from collections.abc import Sequence
 import functools
 import math
+import warnings
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -607,6 +608,38 @@ class GNMUtilsMethodsTest(BaseGNMUtilsTest):
     )
 
     self.assertEqual(scaling_matrix.dtype, np.float32)
+
+
+class ComputeScalingForBasisTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ('zero', np.zeros((2, 1, 3))),
+      ('dependent', np.ones((2, 1, 3))),
+      ('partially_dependent', np.array([
+          [[1.0, 2.0, 3.0]],
+          [[2.0, 4.0, 6.0]],
+          [[1.0, 0.0, 0.0]],
+      ])),
+  )
+  def test_rank_deficient_basis(self, vertex_basis):
+    with warnings.catch_warnings():
+      warnings.simplefilter('error')
+      scaling = gnm_utils.compute_scaling_for_basis(vertex_basis)
+
+    self.assertEqual(scaling.dtype, np.float32)
+    self.assertTrue(np.all(np.isfinite(scaling)))
+    np.testing.assert_allclose(scaling, scaling.T, atol=1e-6)
+    flat_basis = vertex_basis.reshape(vertex_basis.shape[0], -1)
+    np.testing.assert_allclose(
+        scaling @ scaling, flat_basis @ flat_basis.T, atol=1e-5
+    )
+
+    delta = np.arange(1, vertex_basis.shape[0] + 1, dtype=np.float64)
+    np.testing.assert_allclose(
+        np.sum((scaling @ delta)**2),
+        np.sum((delta @ flat_basis)**2),
+        atol=1e-5,
+    )
 
 
 class _PlaceholderGNM(
