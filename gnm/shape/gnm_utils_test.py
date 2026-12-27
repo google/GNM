@@ -615,6 +615,13 @@ class ComputeScalingForBasisTest(parameterized.TestCase):
   @parameterized.named_parameters(
       ('zero', np.zeros((2, 1, 3))),
       ('dependent', np.ones((2, 1, 3))),
+      ('overcomplete', np.array([
+          [[1.0, 0.0, 0.0]],
+          [[0.0, 1.0, 0.0]],
+          [[0.0, 0.0, 1.0]],
+          [[1.0, 1.0, 0.0]],
+          [[0.0, 0.0, 0.0]],
+      ])),
       ('partially_dependent', np.array([
           [[1.0, 2.0, 3.0]],
           [[2.0, 4.0, 6.0]],
