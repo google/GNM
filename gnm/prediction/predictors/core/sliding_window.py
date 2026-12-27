@@ -118,11 +118,17 @@ def _generate_1d_coordinates(
     end: float,
     stride: float,
 ) -> jt.Float32[np.ndarray, 'K']:
-  """Generates 1D float32 window coordinates covering `[start, end]`."""
+  """Generates 1D float32 window coordinates covering `[start, end]`.
+
+  When `end < start` the window is wider than the padded search range, so a
+  single window centered on that range is returned.
+  """
   # Compute in float64 and subtract a small tolerance so exact rational ratios
   # such as (w + 2 * padding * width - width) / (width * (1 - 0.8)) do not
   # round up by 1 due to IEEE-754 representation error.
   span = float(end) - float(start)
+  if span < 0.0:
+    return np.array([0.5 * (float(start) + float(end))], dtype=np.float32)
   num_steps = (
       max(0, int(np.ceil(span / float(stride) - _STEP_ROUNDING_TOLERANCE))) + 1
   )
