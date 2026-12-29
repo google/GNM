@@ -373,7 +373,7 @@ class MathTest(parameterized.TestCase):
     zero_denominator = jnp.array(0.0, dtype=data_type)
 
     result = fitting_math.safe_div(numerator, zero_denominator)
-    self.assertTrue(np.isfinite(result))
+    self.assertTrue(np.isfinite(result))  # pyrefly: ignore[no-matching-overload]
 
     grad_num, grad_den = jax.grad(fitting_math.safe_div, argnums=(0, 1))(
         numerator, zero_denominator

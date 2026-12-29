@@ -521,7 +521,7 @@ class GNMNumpyTest(parameterized.TestCase):
       uvs = quad_uvs_udim[quad_tiles == tile]
       self.assertTrue(np.all(uvs >= origin), f'tile {tile} falls below itself.')
       self.assertTrue(
-          np.all(uvs <= origin + 1.0), f'tile {tile} falls above itself.'
+          np.all(uvs <= origin + 1.0), f'tile {tile} falls above itself.'  # pyrefly: ignore[unsupported-operation]
       )
 
     # A renderer identifies the tile of a texture coordinate as
