@@ -48,7 +48,7 @@ def reduce(
     mask: Optional boolean or float mask array broadcastable to `values`.
     reduction: Reduction mode (NONE, SUM, or MEAN).
     axis: Optional axis or axes along which reduction is performed.
-    epsilon: Numerical floor added to the denominator in MEAN reduction.
+    epsilon: Numerical floor for the denominator in MEAN reduction.
 
   Returns:
     Reduced array according to the specified reduction strategy.
@@ -102,4 +102,10 @@ def reduce(
     return jnp.sum(masked_values, axis=axis)
   numerator = jnp.sum(masked_values, axis=axis)
   denominator = jnp.sum(mask_float, axis=axis)
-  return numerator / jnp.maximum(denominator, epsilon)
+  denominator = jnp.maximum(denominator, epsilon)
+  # The floor can round to zero in low precision (for example float16).
+  # A zero total weight has zero numerator, so use a neutral divisor there.
+  denominator = jnp.where(
+      denominator == 0, jnp.ones_like(denominator), denominator
+  )
+  return numerator / denominator

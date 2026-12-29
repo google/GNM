@@ -32,6 +32,21 @@ import jaxtyping as jt
 
 class LandmarkTest(parameterized.TestCase):
 
+  @parameterized.parameters(jnp.float16, jnp.float32)
+  def test_all_masked_landmark_loss_is_zero(self, dtype) -> None:
+    coordinates = jnp.ones((2, 2), dtype=dtype)
+    mask = jnp.zeros((2,), dtype=jnp.bool_)
+
+    def loss(predicted):
+      return landmark.landmark_reprojection_loss(
+          predicted, coordinates, mask=mask
+      )
+
+    value, gradient = jax.jit(jax.value_and_grad(loss))(coordinates)
+    self.assertEqual(value.dtype, dtype)
+    self.assertEqual(float(value), 0.0)
+    self.assertTrue(jnp.array_equal(gradient, jnp.zeros_like(coordinates)))
+
   def test_l2_landmark_reprojection_loss(self) -> None:
     predicted_2d = jnp.zeros((1, 2, 5, 2), dtype=jnp.float32)
     target_2d = jnp.ones((1, 2, 5, 2), dtype=jnp.float32)
