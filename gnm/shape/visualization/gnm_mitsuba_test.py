@@ -753,6 +753,142 @@ class GNMMeshRendererTest(parameterized.TestCase):
     self.assertIs(renderer_a._sensor, renderer_b._sensor)
     self.assertFalse(np.array_equal(first_a.image, output_b.image))
     np.testing.assert_array_equal(first_a.image, second_a.image)
+    renderer_a.close()
+    renderer_b.close()
+
+  def test_cpu_sensor_cache_evicts_least_recently_used_entry(self):
+    """Tests that non-CUDA sensors are LRU-evicted above the cache cap."""
+    self.enter_context(mock.patch.dict(gnm_mitsuba._SENSORS, clear=True))
+    self.enter_context(
+        mock.patch.object(gnm_mitsuba, '_MAX_CACHED_CPU_SENSORS', 2)
+    )
+    self.enter_context(
+        mock.patch.object(
+            mi, 'variant', autospec=True, return_value='llvm_ad_rgb'
+        )
+    )
+    mock_flush = self.enter_context(
+        mock.patch.object(dr, 'flush_malloc_cache', autospec=True)
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    try:
+      # Load (32, 32) then (48, 48); both fit within the cap of 2.
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(32, 32),
+      )
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(48, 48),
+      )
+      mock_flush.assert_not_called()
+
+      # Reuse (32, 32) so (48, 48) becomes the least-recently-used entry.
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(32, 32),
+      )
+      # Repeat exact cached camera to cover the fast-path recency refresh.
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(32, 32),
+      )
+
+      # Adding (64, 64) evicts (48, 48) and retains (32, 32) and (64, 64).
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(64, 64),
+      )
+      self.assertEqual(
+          list(gnm_mitsuba._SENSORS.keys()),
+          [
+              ('llvm_ad_rgb', 32, 32, 1),
+              ('llvm_ad_rgb', 64, 64, 1),
+          ],
+      )
+      mock_flush.assert_called_once()
+    finally:
+      renderer.close()
+
+  def test_cuda_sensors_are_retained_and_skip_malloc_cache_flush(self):
+    """Tests that CUDA sensors are never evicted and prevent cache flushes."""
+    cuda_key_first = ('cuda_ad_rgb', 32, 32, 1)
+    cuda_key_second = ('cuda_ad_rgb', 48, 48, 1)
+    cpu_key_old = ('llvm_ad_rgb', 32, 32, 1)
+    self.enter_context(
+        mock.patch.dict(
+            gnm_mitsuba._SENSORS,
+            {
+                cuda_key_first: (mock.MagicMock(), None, 1),
+                cuda_key_second: (mock.MagicMock(), None, 1),
+                cpu_key_old: (mock.MagicMock(), None, 1),
+            },
+            clear=True,
+        )
+    )
+    self.enter_context(
+        mock.patch.object(gnm_mitsuba, '_MAX_CACHED_CPU_SENSORS', 1)
+    )
+    self.enter_context(
+        mock.patch.object(
+            mi, 'variant', autospec=True, return_value='llvm_ad_rgb'
+        )
+    )
+    mock_flush = self.enter_context(
+        mock.patch.object(dr, 'flush_malloc_cache', autospec=True)
+    )
+    renderer = gnm_mitsuba.GNMMeshRenderer.from_gnm(self.gnm_np, spp=1)
+    try:
+      # Adding a second CPU entry evicts the old CPU entry while keeping both
+      # CUDA entries and skipping dr.flush_malloc_cache().
+      renderer.update_camera(
+          world_to_camera=self.world_to_camera,
+          camera_to_image=self.camera_to_image,
+          image_size=(64, 64),
+      )
+      self.assertIn(cuda_key_first, gnm_mitsuba._SENSORS)
+      self.assertIn(cuda_key_second, gnm_mitsuba._SENSORS)
+      self.assertNotIn(cpu_key_old, gnm_mitsuba._SENSORS)
+      self.assertIn(('llvm_ad_rgb', 64, 64, 1), gnm_mitsuba._SENSORS)
+      mock_flush.assert_not_called()
+    finally:
+      renderer.close()
+
+  def test_inserting_cuda_sensor_does_not_evict_or_flush(self):
+    """Tests that inserting CUDA sensors never triggers eviction or flush."""
+    cuda_key_existing = ('cuda_ad_rgb', 32, 32, 1)
+    cuda_key_new = ('cuda_ad_rgb', 64, 64, 1)
+    self.enter_context(
+        mock.patch.dict(
+            gnm_mitsuba._SENSORS,
+            {cuda_key_existing: (mock.MagicMock(), None, 1)},
+            clear=True,
+        )
+    )
+    self.enter_context(
+        mock.patch.object(gnm_mitsuba, '_MAX_CACHED_CPU_SENSORS', 1)
+    )
+    mock_flush = self.enter_context(
+        mock.patch.object(dr, 'flush_malloc_cache', autospec=True)
+    )
+    gnm_mitsuba._get_or_update_sensor(
+        sensor_key=cuda_key_new,
+        owner_id=2,
+        fov_x=45.0,
+        offset_x=0.0,
+        offset_y=0.0,
+        to_world_mitsuba=np.eye(4, dtype=np.float32),
+    )
+    self.assertEqual(
+        list(gnm_mitsuba._SENSORS.keys()),
+        [cuda_key_existing, cuda_key_new],
+    )
+    mock_flush.assert_not_called()
 
 
 if __name__ == '__main__':

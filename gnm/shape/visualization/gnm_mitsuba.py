@@ -56,6 +56,27 @@ _SENSORS: dict[
     _SensorKey, tuple[mi.Sensor, mi.SceneParameters | None, int]
 ] = {}
 _SENSORS_LOCK = threading.RLock()
+# Cap cached non-CUDA sensors so long-lived CPU processes rendering varied
+# resolutions do not retain unbounded Mitsuba sensors. CUDA variants remain
+# unbounded for the process lifetime to avoid OptiX film crop-window buffer
+# address reuse across renders.
+_MAX_CACHED_CPU_SENSORS = 16
+
+
+def _is_cuda_variant(variant: str | None) -> bool:
+  """Returns whether `variant` names a Mitsuba CUDA/OptiX backend."""
+  return variant is not None and variant.startswith('cuda')
+
+
+def _evict_excess_cpu_sensors() -> bool:
+  """Evicts oldest non-CUDA sensors above `_MAX_CACHED_CPU_SENSORS`."""
+  cpu_keys = [key for key in _SENSORS if not _is_cuda_variant(key[0])]
+  excess = len(cpu_keys) - _MAX_CACHED_CPU_SENSORS
+  if excess <= 0:
+    return False
+  for key in cpu_keys[:excess]:
+    del _SENSORS[key]
+  return True
 
 
 def _create_mitsuba_mesh_legacy(
@@ -342,6 +363,7 @@ def _get_or_update_sensor(
           offset_y=offset_y,
           to_world_mitsuba=to_world_mitsuba,
       )
+    _SENSORS.pop(sensor_key, None)
     _SENSORS[sensor_key] = (sensor, sensor_parameters, owner_id)
     return sensor, sensor_parameters
 
@@ -358,6 +380,10 @@ def _get_or_update_sensor(
     sensor = mi.load_dict(sensor_dict)
   if isinstance(sensor, mi.Sensor):
     _SENSORS[sensor_key] = (sensor, None, owner_id)
+    if not _is_cuda_variant(sensor_key[0]) and _evict_excess_cpu_sensors():
+      has_cuda_sensors = any(_is_cuda_variant(key[0]) for key in _SENSORS)
+      if not has_cuda_sensors and not _is_cuda_variant(mi.variant()):
+        dr.flush_malloc_cache()
   return sensor, None
 
 
@@ -597,6 +623,9 @@ class GNMMeshRenderer(render_common.BaseGNMMeshRenderer):
               world_to_camera, camera_to_image, image_size
           )
       ):
+        if cached is not None:
+          _SENSORS.pop(sensor_key, None)
+          _SENSORS[sensor_key] = cached
         return
 
       fov_x, offset_x, offset_y, to_world_mitsuba = _compute_sensor_parameters(
