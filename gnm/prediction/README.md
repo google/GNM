@@ -191,6 +191,8 @@ landmark_model = landmarks.LandmarkModel.from_remote(
 # Localize the face and predict dense 2D landmarks in image pixel coordinates.
 detector = iterative_detector.IterativeDetector(model=landmark_model)
 boxes = detector.predict_from_image(image)
+if not boxes:
+    raise ValueError("No face detected in image.")
 roi = landmark_model.roi_from_box(boxes[0])
 prediction = landmark_model.predict_from_image(image, roi=roi)
 coordinates = prediction.image_coordinates[0]  # (729, 2)
@@ -225,6 +227,8 @@ landmark_model = landmarks.LandmarkModel.from_remote(
 )
 detector = iterative_detector.IterativeDetector(model=landmark_model)
 boxes = detector.predict_from_image(image)
+if not boxes:
+    raise ValueError("No face detected in image.")
 
 gmr_model = gmr.GMRModel.from_remote(
     version=gnm_numpy.GNMMajorVersion.V4,
