@@ -294,7 +294,10 @@ class ChunkSampler(Sampler):
         valid_1d = jnp.ones((self.chunk_size,), dtype=jnp.bool_)
         masks.append(valid_1d[jnp.newaxis, :, jnp.newaxis])
         if self.freeze_overlap:
-          if start == 0 or self.overlap == 0:
+          # The tail chunk is shifted back to end at the last frame, so it can
+          # share frames with the previous chunk even when `overlap == 0`.
+          # Freeze every frame the previous chunk already covered.
+          if start == 0:
             trainable_1d = valid_1d
           else:
             trainable_1d = valid_1d & (clamped_indices >= start + self.overlap)

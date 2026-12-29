@@ -258,6 +258,30 @@ class SamplingTest(absltest.TestCase):
         jnp.array([[[False], [True], [True], [True]]], dtype=jnp.bool_),
     )
 
+  def test_chunk_sampler_freeze_overlap_shifted_tail_without_overlap(
+      self,
+  ) -> None:
+    sampler = sampling.ChunkSampler(
+        chunk_size=4, overlap=0, freeze_overlap=True
+    )
+    configured = sampler.setup(num_frames=10)
+    self.assertLen(configured.chunks, 3)
+
+    # Chunk 1 [4, 5, 6, 7] shares no frames with chunk 0 [0, 1, 2, 3].
+    np.testing.assert_array_equal(
+        configured(1).trainable_mask,
+        jnp.array([[[True], [True], [True], [True]]], dtype=jnp.bool_),
+    )
+    # The tail chunk is shifted back to [6, 7, 8, 9], so frames 6 and 7 were
+    # already fitted in chunk 1 and must stay frozen.
+    np.testing.assert_array_equal(
+        configured(2).frames, jnp.array([6, 7, 8, 9], dtype=jnp.int32)
+    )
+    np.testing.assert_array_equal(
+        configured(2).trainable_mask,
+        jnp.array([[[False], [False], [True], [True]]], dtype=jnp.bool_),
+    )
+
   def test_is_convergence_step_chunk_sampler(self) -> None:
     sampler = sampling.ChunkSampler(chunk_size=4, steps_per_chunk=1)
     with self.assertRaisesRegex(ValueError, "Sampler not setup"):
