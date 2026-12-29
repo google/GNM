@@ -447,8 +447,12 @@ class LandmarkModel(
 
     roi_width, roi_height = self.roi_size
     scores: list[float] = []
-    for window_coordinates, window_sigmas in zip(
-        predictions.coordinates, predictions.sigmas, strict=True
+    image_rectangle = rectangle.Rectangle.from_image(image)
+    for window_coordinates, image_coordinates, window_sigmas in zip(
+        predictions.coordinates,
+        predictions.image_coordinates,
+        predictions.sigmas,
+        strict=True,
     ):
       if self.crop_to_image:
         in_roi = (
@@ -457,9 +461,12 @@ class LandmarkModel(
             & (window_coordinates[:, 1] >= 0)
             & (window_coordinates[:, 1] <= roi_height)
         )
+        # Padded portions of a crop lie inside the ROI canvas but outside
+        # the source image, so require both coordinate-space bounds.
+        eligible = in_roi & image_rectangle.contains(image_coordinates)
         score = (
-            float(np.mean(window_sigmas[in_roi]))
-            if np.any(in_roi)
+            float(np.mean(window_sigmas[eligible]))
+            if np.any(eligible)
             else float('inf')
         )
       else:

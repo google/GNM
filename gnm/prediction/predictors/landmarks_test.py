@@ -710,6 +710,64 @@ class LandmarkModelTest(parameterized.TestCase):
         ),
     )
 
+  @parameterized.named_parameters(
+      ('image_bounds_enabled', 'outside_image', True, (40.0, 40.0)),
+      ('image_bounds_disabled', 'outside_image', False, (-15.0, -15.0)),
+      ('mixed_visible_and_padded', 'mixed', True, (40.0, 40.0)),
+      ('out_of_roi_still_excluded', 'outside_roi', True, (-15.0, -15.0)),
+      ('ordinary_visible_landmarks', 'ordinary', True, (40.0, 40.0)),
+  )
+  def test_find_initial_roi_scores_only_eligible_landmarks(
+      self, mode, crop_to_image, expected_top_left
+  ):
+
+    class _PaddedCropBackend(_FakeBackend):
+      """Local outputs distinguishing padded and unpadded crops."""
+
+      def __call__(self, inputs, *, signature):
+        del signature
+        crops = inputs['color_image']
+        coordinates = np.zeros((len(crops), 2, 2), dtype=np.float32)
+        sigmas = np.ones((len(crops), 2, 1), dtype=np.float32)
+        for index, crop in enumerate(crops):
+          padded = crop[0, 0, 0] == 0
+          coordinates[index] = [[1.0, 1.0], [2.0, 2.0]]
+          if mode == 'outside_image':
+            sigmas[index] = 0.1 if padded else 1.0
+          elif mode == 'mixed':
+            coordinates[index] = [[1.0, 1.0], [10.0, 10.0]]
+            sigmas[index, :, 0] = [0.01, 1.5] if padded else [1.0, 1.0]
+          elif mode == 'ordinary':
+            coordinates[index] = [[10.0, 10.0], [11.0, 11.0]]
+            sigmas[index] = 2.0 if padded else 1.0
+          else:
+            coordinates[index] = (
+                [[10.0, 10.0], [11.0, 11.0]] if padded
+                else [[-1.0, -1.0], [-2.0, -2.0]]
+            )
+            sigmas[index] = 1.0 if padded else 0.01
+        return {'coordinates_599': coordinates, 'variances_599': sigmas**2}
+
+    model = landmarks.LandmarkModel(
+        backend=_PaddedCropBackend(),
+        metadata=self._make_landmark_metadata(
+            roi_size=(20, 20), crop_to_image=crop_to_image,
+            padding_mode='constant',
+        ),
+        signature='face_dense_599',
+    )
+    image = np.full((100, 100, 3), 255, dtype=np.uint8)
+    initial_roi = model.find_initial_roi(
+        image, roi_size_ratios=(0.75,), overlap=0.0, padding=0.2
+    )
+    np.testing.assert_array_equal(
+        initial_roi.source_rectangle.top_left, expected_top_left
+    )
+    if crop_to_image:
+      prediction = model.predict_from_rois([image], [initial_roi])
+      self.assertTrue(np.all(prediction.image_coordinates >= 0.0))
+      self.assertTrue(np.all(prediction.image_coordinates <= 100.0))
+
   def test_find_initial_roi_selects_lowest_uncertainty(self):
 
     class _IntensityBackend(backends_base.InferenceBackend):
