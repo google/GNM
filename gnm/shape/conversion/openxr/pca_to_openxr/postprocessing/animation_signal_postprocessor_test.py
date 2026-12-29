@@ -265,6 +265,17 @@ class SelectiveSmoothingPostprocessorTest(parameterized.TestCase):
     self.assertTrue(np.all(output[smoothed] > first[smoothed]))
     self.assertTrue(np.all(output[smoothed] < second[smoothed]))
 
+  def test_editing_output_does_not_change_smoothing_history(self):
+    postprocessor = asp.SelectiveSmoothingPostprocessor()
+    frame = np.full(_NUM_OPENXR_PARAMETERS, 0.5)
+    postprocessor.postprocess(frame)
+    output = postprocessor.postprocess(frame)
+
+    # Override the jaw for this frame only.
+    output[_JAW_DROP_INDEX] = 0.25
+
+    np.testing.assert_allclose(postprocessor.postprocess(frame), frame)
+
   def test_does_not_smooth_extreme_values(self):
     postprocessor = asp.SelectiveSmoothingPostprocessor()
     first = np.zeros(_NUM_OPENXR_PARAMETERS)

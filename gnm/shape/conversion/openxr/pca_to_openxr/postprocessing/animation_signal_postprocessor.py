@@ -301,7 +301,7 @@ class SelectiveSmoothingPostprocessor(AnimationSignalPostprocessor):
     output_parameters = expression_parameters.copy()
     output_parameters[mid_range_smoothing_indices] = smoothed_values
 
-    self._previous_expression_parameters = output_parameters
+    self._previous_expression_parameters = output_parameters.copy()
     return output_parameters
 
   def __repr__(self) -> str:
