@@ -155,7 +155,10 @@ class IterativeDetector(detector.Detector):
         )
         return []
 
-      next_roi = self.model.roi_from_box(current_box)
+      # Expanding a finite box can overflow float32. Let the ROI validity
+      # check below reject it even when callers enable NumPy exceptions.
+      with np.errstate(over='ignore', invalid='ignore'):
+        next_roi = self.model.roi_from_box(current_box)
       if not _is_valid_refinement_roi(next_roi, image_height_width):
         logging.warning(
             'IterativeDetector stopping at step %d: invalid or oversized ROI'
