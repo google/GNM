@@ -20,6 +20,7 @@ from absl.testing import absltest
 from gnm.prediction import gnm_loader
 from gnm.prediction.fitter import camera as camera_module
 from gnm.prediction.fitter import collection as collection_module
+from gnm.prediction.fitter import correspondences as correspondences_module
 from gnm.prediction.fitter import first_order_fitter
 from gnm.prediction.fitter import forward as forward_module
 from gnm.prediction.fitter import loggers
@@ -30,14 +31,18 @@ from gnm.prediction.fitter import pending
 from gnm.prediction.fitter import results as results_module
 from gnm.prediction.fitter import sampling as sampling_module
 from gnm.prediction.fitter import test_fixtures
+from gnm.prediction.fitter.losses import composite
 from gnm.prediction.fitter.losses import face_losses
 from gnm.prediction.fitter.metrics import pixel_reprojection
 from gnm.prediction.fitter.processors import pipeline as pipeline_module
 from gnm.shape import gnm_jax
 from gnm.shape import gnm_numpy
 from gnm.shape import gnm_test_utils
+import jax
 import jax.numpy as jnp
+from jax import monitoring
 import numpy as np
+import optax
 
 
 class FirstOrderFitterTest(absltest.TestCase):
@@ -1216,6 +1221,557 @@ class FirstOrderFitterTest(absltest.TestCase):
     self.assertTrue(
         any("non-finite loss" in message for message in log_capture.output)
     )
+
+  def _run_reference_stage(
+      self,
+      *,
+      parameters: param_module.FittingParameters,
+      stage_config: opt_module.StageConfig,
+      collection: collection_module.Collection,
+      losses: tuple[object, ...] | None = None,
+  ) -> results_module.StageFittingResult:
+    """Runs `stage_config` with an uncached, uncompiled `StepFn`."""
+    stage_losses = self.fast_losses if losses is None else cast(tuple, losses)
+    active_losses = composite.configure_loss_terms(
+        stage_losses,
+        disabled_terms=stage_config.disabled_terms,
+        term_overrides=stage_config.overrides,
+    )
+    opt_transform = opt_module.create_stage_optimizer(
+        stage_config=stage_config,
+        params=parameters,
+    )
+    opt_state = opt_transform.init(cast(optax.Params, parameters))
+    step_fn = opt_module.StepFn(
+        forward_fn=self.forward_fn,
+        losses=active_losses,
+        optimizer_transform=opt_transform,
+        collection=collection,
+        jit_compile=False,
+    )
+    current_params = parameters
+    last_out = None
+    for step_index in range(stage_config.num_steps):
+      last_out, opt_state = step_fn(current_params, opt_state, step_index)
+      current_params = last_out.parameters
+    assert last_out is not None
+    return results_module.StageFittingResult(
+        parameters=current_params,
+        final_losses={
+            "total": float(last_out.total_loss),
+            **{k: float(v) for k, v in last_out.losses.items()},
+        },
+        num_steps_executed=stage_config.num_steps,
+        converged=False,
+    )
+
+  def _assert_fit_matches(
+      self,
+      actual: results_module.StageFittingResult,
+      expected: results_module.StageFittingResult,
+  ) -> None:
+    np.testing.assert_allclose(
+        actual.final_loss, expected.final_loss, rtol=1e-4, atol=1e-4
+    )
+    self.assertEqual(
+        set(actual.final_losses.keys()), set(expected.final_losses.keys())
+    )
+    for term_name in actual.final_losses:
+      np.testing.assert_allclose(
+          actual.final_losses[term_name],
+          expected.final_losses[term_name],
+          rtol=1e-4,
+          atol=1e-4,
+      )
+    actual_gnm = pending.require(actual.parameters.gnm, "actual.gnm")
+    expected_gnm = pending.require(expected.parameters.gnm, "expected.gnm")
+    for field_name in ("identity", "expression", "rotations", "translation"):
+      np.testing.assert_allclose(
+          np.asarray(getattr(actual_gnm, field_name).value),
+          np.asarray(getattr(expected_gnm, field_name).value),
+          rtol=1e-4,
+          atol=1e-4,
+      )
+
+  def test_repeat_fit_reuses_compiled_step_without_recompiling(self) -> None:
+    compiles: list[float] = []
+
+    def listener(name: str, duration: float, **kwargs: object) -> None:
+      del kwargs
+      if "backend_compile" in name:
+        compiles.append(duration)
+
+    stage = opt_module.StageConfig(
+        name="cache_reuse_stage",
+        num_steps=3,
+        learning_rate=0.02,
+        overrides={
+            "gnm.identity.optimize": True,
+            "gnm.expression.optimize": True,
+            "gnm.rotations.optimize": True,
+            "gnm.translation.optimize": True,
+        },
+    )
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+        num_people=1,
+        num_frames=1,
+    )
+    corr = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(10, dtype=jnp.int32)
+    )
+    obs0 = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 180.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+    obs1 = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 320.0, dtype=jnp.float32),
+        weights=jnp.linspace(0.5, 1.5, 10, dtype=jnp.float32),
+        correspondences=corr,
+    )
+    obs2 = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 260.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+
+    monitoring.register_event_duration_secs_listener(listener)
+    try:
+      result0 = fitter.fit(collection=obs0, parameters=init_params)
+      jax.block_until_ready(result0.parameters)
+      first_compile_count = len(compiles)
+      self.assertGreater(first_compile_count, 0)
+
+      compiles.clear()
+      result1 = fitter.fit(collection=obs1, parameters=init_params)
+      jax.block_until_ready(result1.parameters)
+      self.assertEmpty(compiles)
+
+      compiles.clear()
+      result2 = fitter.fit(collection=obs2, parameters=init_params)
+      jax.block_until_ready(result2.parameters)
+      self.assertEmpty(compiles)
+    finally:
+      monitoring.unregister_event_duration_listener(listener)
+
+    self.assertNotAlmostEqual(result0.final_loss, result1.final_loss, places=2)
+    self._assert_fit_matches(
+        result1,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs1
+        ),
+    )
+    self._assert_fit_matches(
+        result2,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs2
+        ),
+    )
+
+  def test_repeat_fit_changed_correspondences_never_stale(self) -> None:
+    compiles: list[float] = []
+
+    def listener(name: str, duration: float, **kwargs: object) -> None:
+      del kwargs
+      if "backend_compile" in name:
+        compiles.append(duration)
+
+    stage = opt_module.StageConfig(
+        name="corr_stage",
+        num_steps=2,
+        learning_rate=0.02,
+        overrides={"gnm.translation.optimize": True},
+    )
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+    )
+    pts_10 = jnp.full((10, 2), 200.0, dtype=jnp.float32)
+    corr_a = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(0, 10, dtype=jnp.int32)
+    )
+    corr_b = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(20, 30, dtype=jnp.int32)
+    )
+    corr_shape = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(0, 12, dtype=jnp.int32)
+    )
+    obs_a = collection_module.Collection.from_single_image(
+        pts_10, correspondences=corr_a
+    )
+    obs_b = collection_module.Collection.from_single_image(
+        pts_10, correspondences=corr_b
+    )
+    obs_shape = collection_module.Collection.from_single_image(
+        jnp.full((12, 2), 200.0, dtype=jnp.float32), correspondences=corr_shape
+    )
+
+    monitoring.register_event_duration_secs_listener(listener)
+    try:
+      result_a = fitter.fit(collection=obs_a, parameters=init_params)
+      jax.block_until_ready(result_a.parameters)
+
+      compiles.clear()
+      result_b = fitter.fit(collection=obs_b, parameters=init_params)
+      jax.block_until_ready(result_b.parameters)
+      self.assertEmpty(compiles)
+
+      result_shape = fitter.fit(collection=obs_shape, parameters=init_params)
+      jax.block_until_ready(result_shape.parameters)
+    finally:
+      monitoring.unregister_event_duration_listener(listener)
+
+    self._assert_fit_matches(
+        result_b,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs_b
+        ),
+    )
+    self._assert_fit_matches(
+        result_shape,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs_shape
+        ),
+    )
+
+    # Static (non-PyTree) MockCorrespondences change must also miss cache.
+    obs_mock_10 = collection_module.Collection.from_single_image(
+        pts_10,
+        correspondences=test_fixtures.MockCorrespondences(num_landmarks=10),
+    )
+    obs_mock_12 = collection_module.Collection.from_single_image(
+        jnp.full((12, 2), 200.0, dtype=jnp.float32),
+        correspondences=test_fixtures.MockCorrespondences(num_landmarks=12),
+    )
+    result_mock_10 = fitter.fit(collection=obs_mock_10, parameters=init_params)
+    result_mock_12 = fitter.fit(collection=obs_mock_12, parameters=init_params)
+    self._assert_fit_matches(
+        result_mock_10,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs_mock_10
+        ),
+    )
+    self._assert_fit_matches(
+        result_mock_12,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs_mock_12
+        ),
+    )
+
+  def test_repeat_fit_changed_config_and_mask_never_stale(self) -> None:
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(
+            opt_module.StageConfig(
+                name="base_stage",
+                num_steps=2,
+                learning_rate=0.02,
+            ),
+        ),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+    )
+    corr = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(10, dtype=jnp.int32)
+    )
+    obs = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 300.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+    obs_masked = obs.replace(mask=jnp.array([[[False]]]))
+
+    stage_lr_a = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.01,
+        overrides={"gnm.translation.optimize": True},
+    )
+    stage_lr_b = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.05,
+        overrides={"gnm.translation.optimize": True},
+    )
+    stage_opt_sgd = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        optimizer=optax.sgd(0.05),
+        overrides={"gnm.translation.optimize": True},
+    )
+    stage_loss_override = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.02,
+        overrides={
+            "gnm.translation.optimize": True,
+            "landmark_reprojection.weight": 7.0,
+        },
+    )
+    stage_disabled = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.02,
+        disabled_terms=("pose_prior",),
+        overrides={"gnm.translation.optimize": True},
+    )
+    stage_trainable = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.02,
+        trainable_keys=("gnm.translation",),
+    )
+
+    for stage_cfg in (
+        stage_lr_a,
+        stage_lr_b,
+        stage_opt_sgd,
+        stage_loss_override,
+        stage_disabled,
+        stage_trainable,
+    ):
+      actual = fitter.fit_stage(
+          parameters=init_params,
+          stage_config=stage_cfg,
+          collection=obs,
+      )
+      expected = self._run_reference_stage(
+          parameters=init_params,
+          stage_config=stage_cfg,
+          collection=obs,
+      )
+      self._assert_fit_matches(actual, expected)
+
+    # Same stage_config, but collection.mask changes from None to False.
+    actual_masked = fitter.fit_stage(
+        parameters=init_params,
+        stage_config=stage_lr_a,
+        collection=obs_masked,
+    )
+    expected_masked = self._run_reference_stage(
+        parameters=init_params,
+        stage_config=stage_lr_a,
+        collection=obs_masked,
+    )
+    self._assert_fit_matches(actual_masked, expected_masked)
+
+    # Same stage_config, but parameter .optimize flag changes directly.
+    init_gnm = pending.require(init_params.gnm, "init_params.gnm")
+    frozen_trans_params = init_params.replace(
+        gnm=init_gnm.replace(
+            translation=init_gnm.translation.replace(optimize=False)
+        )
+    )
+    stage_no_override = opt_module.StageConfig(
+        name="s",
+        num_steps=2,
+        learning_rate=0.02,
+    )
+    res_trainable = fitter.fit_stage(
+        parameters=init_params,
+        stage_config=stage_no_override,
+        collection=obs,
+    )
+    res_frozen = fitter.fit_stage(
+        parameters=frozen_trans_params,
+        stage_config=stage_no_override,
+        collection=obs,
+    )
+    self._assert_fit_matches(
+        res_trainable,
+        self._run_reference_stage(
+            parameters=init_params,
+            stage_config=stage_no_override,
+            collection=obs,
+        ),
+    )
+    self._assert_fit_matches(
+        res_frozen,
+        self._run_reference_stage(
+            parameters=frozen_trans_params,
+            stage_config=stage_no_override,
+            collection=obs,
+        ),
+    )
+
+  def test_compiled_step_cache_handles_unhashable_correspondence(self) -> None:
+    class UnhashableCorrespondences:
+
+      __hash__ = None
+
+      def __init__(self, count: int) -> None:
+        self._count = count
+
+      def apply(self, vertices):
+        return jnp.asarray(vertices)[..., : self._count, :]
+
+      @property
+      def num_points(self) -> int:
+        return self._count
+
+    stage = opt_module.StageConfig(
+        name="unhashable_stage",
+        num_steps=2,
+        learning_rate=0.02,
+        overrides={"gnm.translation.optimize": True},
+    )
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+    )
+    obs = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 250.0, dtype=jnp.float32),
+        correspondences=UnhashableCorrespondences(10),
+    )
+    result = fitter.fit(collection=obs, parameters=init_params)
+    # pylint: disable-next=protected-access
+    self.assertEmpty(fitter._compiled_step_cache)
+    self._assert_fit_matches(
+        result,
+        self._run_reference_stage(
+            parameters=init_params, stage_config=stage, collection=obs
+        ),
+    )
+
+  def test_compiled_step_cache_skips_identity_hashed_correspondence(
+      self,
+  ) -> None:
+    class MutableCorrespondences:
+
+      def __init__(self, offset: int, count: int) -> None:
+        self.offset = offset
+        self.count = count
+
+      def apply(self, vertices):
+        start = self.offset
+        end = start + self.count
+        return jnp.asarray(vertices)[..., start:end, :]
+
+      @property
+      def num_points(self) -> int:
+        return self.count
+
+    stage = opt_module.StageConfig(
+        name="identity_hash_stage",
+        num_steps=2,
+        learning_rate=0.02,
+        overrides={"gnm.translation.optimize": True},
+    )
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+    )
+    corr = MutableCorrespondences(offset=0, count=10)
+    obs = collection_module.Collection.from_single_image(
+        jnp.full((10, 2), 250.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+    res_before = fitter.fit(collection=obs, parameters=init_params)
+    # Mutate in place between fits — must not reuse stale compiled executable.
+    corr.offset = 50
+    res_after = fitter.fit(collection=obs, parameters=init_params)
+    # pylint: disable-next=protected-access
+    self.assertEmpty(fitter._compiled_step_cache)
+    fresh_fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    expected_after = fresh_fitter.fit(collection=obs, parameters=init_params)
+    self._assert_fit_matches(res_after, expected_after)
+    self.assertNotAlmostEqual(
+        res_before.final_loss, res_after.final_loss, places=2
+    )
+
+  def test_repeat_video_fit_with_chunk_sampler_reuses_compiled_step(
+      self,
+  ) -> None:
+    compiles: list[float] = []
+
+    def listener(name: str, duration: float, **kwargs: object) -> None:
+      del kwargs
+      if "backend_compile" in name:
+        compiles.append(duration)
+
+    num_frames = 4
+    stage = opt_module.StageConfig(
+        name="video_chunk_stage",
+        num_steps=2,
+        learning_rate=0.02,
+        sampler=sampling_module.ChunkSampler(
+            chunk_size=2,
+            overlap=1,
+            steps_per_chunk=2,
+            freeze_overlap=True,
+        ),
+        overrides={"gnm.translation.optimize": True},
+    )
+    fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    init_params = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera,
+        num_people=1,
+        num_frames=num_frames,
+    )
+    corr = correspondences_module.LandmarkCorrespondences.create(
+        indices=jnp.arange(10, dtype=jnp.int32)
+    )
+    obs0 = collection_module.Collection.from_video(
+        jnp.full((num_frames, 10, 2), 200.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+    obs1 = collection_module.Collection.from_video(
+        jnp.full((num_frames, 10, 2), 310.0, dtype=jnp.float32),
+        correspondences=corr,
+    )
+
+    monitoring.register_event_duration_secs_listener(listener)
+    try:
+      res0 = fitter.fit(collection=obs0, parameters=init_params)
+      jax.block_until_ready(res0.parameters)
+      self.assertNotEmpty(compiles)
+
+      compiles.clear()
+      res1 = fitter.fit(collection=obs1, parameters=init_params)
+      jax.block_until_ready(res1.parameters)
+      self.assertEmpty(compiles)
+    finally:
+      monitoring.unregister_event_duration_listener(listener)
+
+    self.assertNotAlmostEqual(res0.final_loss, res1.final_loss, places=2)
+    fresh_fitter = first_order_fitter.FirstOrderFitter(
+        stages=(stage,),
+        forward_fn=self.forward_fn,
+        losses=self.fast_losses,
+    )
+    expected1 = fresh_fitter.fit(collection=obs1, parameters=init_params)
+    self._assert_fit_matches(res1, expected1)
 
 
 if __name__ == "__main__":
