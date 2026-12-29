@@ -18,6 +18,7 @@ import functools
 from absl.testing import absltest
 from gnm.prediction.fitter import camera as camera_module
 from gnm.prediction.fitter import collection as collection_module
+from gnm.prediction.fitter import correspondences as correspondences_module
 from gnm.prediction.fitter import forward as forward_module
 from gnm.prediction.fitter import landmarks as landmarks_module
 from gnm.prediction.fitter import parameter_container
@@ -258,6 +259,166 @@ class ForwardTest(absltest.TestCase):
     np.testing.assert_allclose(
         gnm_out.joints,
         jnp.broadcast_to(translation, (1, 1, 1, 4, 3)),
+    )
+
+  def test_subset_forward_matches_full_mesh_values_and_gradients(self) -> None:
+    parameters = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera_instance,
+        num_people=1,
+        num_frames=2,
+    )
+    gnm_params = pending.require(parameters.gnm, "parameters.gnm")
+    rng = np.random.RandomState(0)
+    parameters = parameters.replace(
+        gnm=gnm_params.replace(
+            identity=gnm_params.identity.replace(
+                value=jnp.asarray(
+                    rng.randn(*gnm_params.identity.value.shape) * 0.2,
+                    dtype=jnp.float32,
+                )
+            ),
+            expression=gnm_params.expression.replace(
+                value=jnp.asarray(
+                    rng.randn(*gnm_params.expression.value.shape) * 0.2,
+                    dtype=jnp.float32,
+                )
+            ),
+            rotations=gnm_params.rotations.replace(
+                value=jnp.asarray(
+                    rng.randn(*gnm_params.rotations.value.shape) * 0.1,
+                    dtype=jnp.float32,
+                )
+            ),
+            translation=gnm_params.translation.replace(
+                value=jnp.asarray(
+                    rng.randn(*gnm_params.translation.value.shape) * 0.02,
+                    dtype=jnp.float32,
+                )
+            ),
+        )
+    )
+    lm_indices = np.array([5, 17, 42, 100, 250, 500, 1200, 3000], np.int32)
+    extra_indices = np.array([1, 200, 3000, 4096], np.int32)
+    keep = np.unique(np.concatenate([lm_indices, extra_indices]))
+    corr = correspondences_module.LandmarkCorrespondences.create(
+        indices=lm_indices
+    )
+    col = collection_module.Collection.create(
+        landmarks=landmarks_module.Landmarks.create(
+            points=jnp.zeros((1, 2, 1, len(lm_indices), 2)),
+            correspondences=corr,
+        ),
+    )
+
+    orig_num_vertices = self.gnm_jnp.num_vertices
+    subset_forward = forward_module.make_landmark_fitting_forward(
+        gnm_jnp=self.gnm_jnp,
+        active_vertex_indices=keep,
+    )
+    self.assertEqual(self.gnm_jnp.num_vertices, orig_num_vertices)
+
+    full_out = forward_module.landmark_fitting_forward(
+        parameters, col, gnm_jnp=self.gnm_jnp
+    )
+    sub_out = subset_forward(parameters, col)
+
+    self.assertEqual(sub_out.vertices.shape, full_out.vertices.shape)
+    np.testing.assert_allclose(
+        sub_out.vertices[..., keep, :],
+        full_out.vertices[..., keep, :],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        sub_out.just_expression_vertices[..., keep, :],
+        full_out.just_expression_vertices[..., keep, :],
+        rtol=1e-5,
+        atol=1e-6,
+    )
+    unreferenced = np.setdiff1d(np.arange(orig_num_vertices), keep)
+    np.testing.assert_array_equal(
+        np.asarray(sub_out.vertices[..., unreferenced, :]),
+        0.0,
+    )
+    assert full_out.landmarks_2d is not None
+    assert sub_out.landmarks_2d is not None
+    assert full_out.landmarks_3d is not None
+    assert sub_out.landmarks_3d is not None
+    np.testing.assert_allclose(
+        sub_out.landmarks_3d, full_out.landmarks_3d, rtol=1e-5, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        sub_out.landmarks_2d, full_out.landmarks_2d, rtol=1e-4, atol=1e-4
+    )
+    np.testing.assert_allclose(
+        sub_out.joint_transforms,
+        full_out.joint_transforms,
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+    def make_loss(fwd_fn: forward_module.ForwardFn):
+      def loss(p: param_module.FittingParameters) -> jt.Float[jt.Array, ""]:
+        out = fwd_fn(p, col)
+        assert out.landmarks_2d is not None
+        return jnp.sum(jnp.square(out.landmarks_2d)) + jnp.sum(
+            jnp.square(out.vertices[..., extra_indices, :])
+        )
+
+      return loss
+
+    full_grad = jax.grad(
+        make_loss(
+            functools.partial(
+                forward_module.landmark_fitting_forward, gnm_jnp=self.gnm_jnp
+            )
+        )
+    )(parameters)
+    sub_grad = jax.grad(make_loss(subset_forward))(parameters)
+    fg = pending.require(full_grad.gnm, "full_grad.gnm")
+    sg = pending.require(sub_grad.gnm, "sub_grad.gnm")
+    for name in ("identity", "expression", "rotations", "translation"):
+      np.testing.assert_allclose(
+          np.asarray(getattr(sg, name).value),
+          np.asarray(getattr(fg, name).value),
+          rtol=1e-4,
+          atol=1e-4,
+      )
+
+  def test_subset_forward_validates_indices(self) -> None:
+    num_vertices = self.gnm_jnp.num_vertices
+    for bad_indices in (
+        np.array([[0, 1]], dtype=np.int32),
+        np.array([], dtype=np.int32),
+        np.array([0.0, 1.0], dtype=np.float32),
+        np.array([-1, 0], dtype=np.int32),
+        np.array([0, num_vertices], dtype=np.int32),
+    ):
+      with self.assertRaises(ValueError):
+        forward_module.make_landmark_fitting_forward(
+            gnm_jnp=self.gnm_jnp,
+            active_vertex_indices=bad_indices,
+        )
+
+  def test_subset_forward_full_index_range_matches_full_mesh(self) -> None:
+    parameters = param_module.FittingParameters.default(
+        gnm_jnp=self.gnm_jnp,
+        camera=self.camera_instance,
+        num_people=1,
+        num_frames=1,
+    )
+    all_indices = np.arange(self.gnm_jnp.num_vertices, dtype=np.int32)
+    full_out = forward_module.landmark_fitting_forward(
+        parameters, self.collection, gnm_jnp=self.gnm_jnp
+    )
+    sub_forward = forward_module.make_landmark_fitting_forward(
+        gnm_jnp=self.gnm_jnp,
+        active_vertex_indices=all_indices,
+    )
+    sub_out = sub_forward(parameters, self.collection)
+    np.testing.assert_array_equal(
+        np.asarray(sub_out.vertices), np.asarray(full_out.vertices)
     )
 
 
