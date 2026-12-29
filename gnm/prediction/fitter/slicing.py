@@ -109,7 +109,7 @@ def normalize_key(key: IndexKey) -> NormalizedSliceKey:
           f"Too many indices for 3D batch container: got {num_non_ellipsis}"
           " non-ellipsis indices, expected at most 3 (P, F, U)."
       )
-    ellipsis_pos = key.index(Ellipsis)
+    ellipsis_pos = next(i for i, item in enumerate(key) if item is Ellipsis)
     num_expand = 3 - num_non_ellipsis
     expanded = (
         key[:ellipsis_pos]

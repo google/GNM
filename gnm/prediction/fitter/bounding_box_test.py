@@ -218,6 +218,23 @@ class BoundingBoxTest(parameterized.TestCase):
     self.assertEqual(sliced_range.mask.shape, (1, 2, 2))
     self.assertEqual(sliced_range.batch_shape, (1, 2, 2))
 
+  @parameterized.named_parameters(
+      ('people', (np.array([1, 0]), Ellipsis)),
+      ('frames', (slice(None), np.array([2, 0]), Ellipsis)),
+  )
+  def test_numpy_array_and_ellipsis_preserve_selected_box_data(self, key):
+    raw_boxes = np.arange(2 * 3 * 2 * 4, dtype=np.float32).reshape(2, 3, 2, 4)
+    confidence = np.arange(1, 13, dtype=np.float32).reshape(2, 3, 2)
+    mask = confidence % 2 == 0
+    box = bounding_box_module.BoundingBox.create(raw_boxes, confidence, mask)
+    for selected in (box[key], jax.jit(lambda node: node[key])(box)):
+      np.testing.assert_array_equal(selected.xyxy, raw_boxes[key])
+      np.testing.assert_array_equal(selected.confidence, confidence[key])
+      np.testing.assert_array_equal(selected.mask, mask[key])
+      self.assertEqual(selected.xyxy.ndim, 4)
+      self.assertEqual(selected.confidence.ndim, 3)
+      self.assertEqual(selected.mask.ndim, 3)
+
   def test_invalid_shapes_raise(self) -> None:
     with self.assertRaises(ValueError):
       bounding_box_module.BoundingBox.create(jnp.zeros((3,), dtype=jnp.float32))
