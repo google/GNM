@@ -23,7 +23,6 @@ from gnm.prediction.fitter import reduce as reduce_module
 from gnm.prediction.fitter import routing
 from gnm.prediction.fitter.losses import context as losses_context
 from gnm.prediction.fitter.metrics import base
-import jax
 import jax.numpy as jnp
 import jaxtyping as jt
 import typeguard
@@ -77,12 +76,12 @@ def compute_reprojection_error_px(
         else effective_mask
     )
 
-  safe_target = jnp.where(
-      valid_entry_mask[..., jnp.newaxis],
-      target_landmarks_2d,
-      jax.lax.stop_gradient(projected_landmarks_2d),
-  )
-  difference = projected_landmarks_2d - safe_target
+  # Mask both operands before subtraction so excluded non-finite predictions
+  # cannot contaminate the norm's gradients.
+  coordinate_mask = valid_entry_mask[..., jnp.newaxis]
+  safe_prediction = jnp.where(coordinate_mask, projected_landmarks_2d, 0.0)
+  safe_target = jnp.where(coordinate_mask, target_landmarks_2d, 0.0)
+  difference = safe_prediction - safe_target
   distance = jnp.asarray(fitting_math.safe_norm(difference, axis=-1))
 
   if broadcast_weights is not None:

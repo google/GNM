@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from absl.testing import absltest
+from absl.testing import parameterized
 from gnm.prediction.fitter import camera as camera_module
 from gnm.prediction.fitter import collection as collection_module
 from gnm.prediction.fitter import correspondences as correspondences_module
@@ -45,7 +46,40 @@ class FakeMetric(base.Metric):
     return jnp.array(self.value, dtype=jnp.float32)
 
 
-class MetricsTest(absltest.TestCase):
+class MetricsTest(parameterized.TestCase):
+
+  @parameterized.parameters("mask", "weights", "all_masked")
+  def test_excluded_nonfinite_coordinates_preserve_reprojection_gradients(
+      self, gate
+  ):
+    predicted = jnp.array([[[1.0, 2.0], [3.0, 4.0]]])
+    target = jnp.array([[[2.0, 2.0], [5.0, 6.0]]])
+    if gate == "all_masked":
+      kwargs = {"mask": jnp.array([False])}
+    elif gate == "mask":
+      kwargs = {"mask": jnp.array([[True, False]])}
+    else:
+      kwargs = {"weights": jnp.array([[1.0, 0.0]])}
+
+    def metric(p, t):
+      return pixel_reprojection.compute_reprojection_error_px(p, t, **kwargs)
+
+    evaluate = jax.jit(jax.value_and_grad(metric, argnums=(0, 1)))
+    expected_value, expected_grads = evaluate(predicted, target)
+    for invalid in (jnp.nan, jnp.inf, -jnp.inf):
+      for invalid_operand in ("prediction", "target", "both"):
+        with self.subTest(invalid=invalid, operand=invalid_operand):
+          bad_prediction, bad_target = predicted, target
+          if invalid_operand in ("prediction", "both"):
+            bad_prediction = predicted.at[:, 1, :].set(invalid)
+          if invalid_operand in ("target", "both"):
+            bad_target = target.at[:, 1, :].set(invalid)
+          value, grads = evaluate(bad_prediction, bad_target)
+          self.assertEqual(float(value), float(expected_value))
+          for grad, expected_grad in zip(grads, expected_grads, strict=True):
+            self.assertTrue(jnp.all(jnp.isfinite(grad)))
+            self.assertTrue(jnp.array_equal(grad, expected_grad))
+            self.assertTrue(jnp.all(grad[:, 1, :] == 0.0))
 
   def test_base_metric_enabled_and_disabled(self):
     parameters = _create_test_parameters()
