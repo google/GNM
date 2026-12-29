@@ -327,7 +327,13 @@ def compute_scaling_for_basis(
   vertex_basis = vertex_basis.reshape(basis_dim, -1).astype(np.float64)
 
   basis_dot_transpose = vertex_basis @ vertex_basis.T
-  return linalg.sqrtm(basis_dot_transpose).astype(np.float32)
+  # The Gram matrix is positive semidefinite, even for a rank-deficient
+  # basis. Roundoff can make its smallest eigenvalues slightly negative.
+  eigenvalues, eigenvectors = linalg.eigh(basis_dot_transpose)
+  sqrt_eigenvalues = np.sqrt(np.maximum(eigenvalues, 0.0))
+  return ((eigenvectors * sqrt_eigenvalues) @ eigenvectors.T).astype(
+      np.float32
+  )
 
 
 def scaling_for_expression_loss(
