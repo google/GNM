@@ -230,6 +230,77 @@ class ParameterContainerTest(absltest.TestCase):
     self.assertTrue(mask.param_dict["a"].value)
     self.assertFalse(mask.param_dict["b"].value)
 
+  def test_update_ignores_masked_nans_and_preserves_fully_masked_slices(self):
+    initial = jnp.array(
+        [[[[1.0, 2.0, 3.0]]], [[[4.0, 5.0, 6.0]]]], dtype=jnp.float32
+    )
+    shared_param = parameter_container.Parameter.create(
+        initial,
+        sharing=parameter_container.ParameterSharing.PER_PERSON,
+        semantic_rank=1,
+    )
+    new_val = jnp.array(
+        [
+            [
+                [[10.0, 20.0, 30.0]],
+                [[jnp.nan, jnp.nan, jnp.nan]],
+                [[30.0, 40.0, 50.0]],
+            ],
+            [
+                [[jnp.nan, jnp.nan, jnp.nan]],
+                [[jnp.inf, -jnp.inf, jnp.nan]],
+                [[99.0, 99.0, 99.0]],
+            ],
+        ],
+        dtype=jnp.float32,
+    )
+    mask = jnp.array([
+        [[True], [False], [True]],
+        [[False], [False], [False]],
+    ])
+    updated = shared_param.update(new_val, mask=mask)
+    self.assertEqual(updated.value.shape, (2, 1, 1, 3))
+    np.testing.assert_allclose(
+        updated.value[0, 0, 0],
+        np.array([20.0, 30.0, 40.0], dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        updated.value[1, 0, 0],
+        np.array([4.0, 5.0, 6.0], dtype=np.float32),
+    )
+
+  def test_update_unique_sharing_applies_mask_and_supports_jit_and_grad(self):
+    unique_param = parameter_container.Parameter.create(
+        jnp.array([[[[7.0, 8.0]]]], dtype=jnp.float32),
+        sharing=parameter_container.ParameterSharing.UNIQUE,
+        semantic_rank=1,
+    )
+    new_val = jnp.array(
+        [[[[1.0, 2.0]], [[jnp.nan, jnp.nan]]]], dtype=jnp.float32
+    )
+    mask = jnp.array([[[True], [False]]])
+
+    jitted_update = jax.jit(lambda val, m: unique_param.update(val, mask=m))
+    updated = jitted_update(new_val, mask)
+    self.assertEqual(updated.value.shape, (1, 2, 1, 2))
+    np.testing.assert_allclose(
+        updated.value[0, :, 0],
+        np.array([[1.0, 2.0], [7.0, 8.0]], dtype=np.float32),
+    )
+
+    shared_param = parameter_container.Parameter.create(
+        jnp.ones((1, 1, 1, 2), dtype=jnp.float32),
+        sharing=parameter_container.ParameterSharing.PER_PERSON,
+        semantic_rank=1,
+    )
+    grads = jax.grad(
+        lambda val: jnp.sum(shared_param.update(val, mask=mask).value)
+    )(new_val)
+    np.testing.assert_allclose(
+        grads[0, :, 0],
+        np.array([[1.0, 1.0], [0.0, 0.0]], dtype=np.float32),
+    )
+
 
 if __name__ == "__main__":
   absltest.main()
