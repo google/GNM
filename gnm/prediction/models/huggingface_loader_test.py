@@ -17,6 +17,8 @@
 import hashlib
 import http.client
 import io
+import os
+import stat
 import sys
 import tarfile
 import tempfile
@@ -152,6 +154,45 @@ class HuggingFaceLoaderTest(absltest.TestCase):
             force_download=False,
         )
     self.assertFalse(target_dir.exists())
+
+  def test_resolve_http_cached_permissions_follow_umask(self):
+    if os.name == 'nt':
+      self.skipTest('POSIX permission bits are not meaningful on Windows.')
+    hf_spec = catalog.HuggingFaceHttpSpec(
+        repo_id='google/gnm-prediction-v4',
+        subdir='v4_0/landmarks/head/test_tflite',
+        files=('metadata.json', 'model.tflite'),
+    )
+
+    def fake_urlopen(req, timeout=120):
+      del req, timeout
+      return _FakeHTTPResponse(b'payload', content_length=len(b'payload'))
+
+    for umask, file_mode, dir_mode in (
+        (0o022, 0o644, 0o755),
+        (0o002, 0o664, 0o775),
+    ):
+      with self.subTest(umask=oct(umask)):
+        target_dir = self.temp_dir / f'umask_{umask:03o}' / 'checkpoint'
+        old_umask = os.umask(umask)
+        try:
+          with mock.patch.object(
+              urllib.request, 'urlopen', side_effect=fake_urlopen
+          ):
+            resolved = huggingface_loader.resolve_http_checkpoint(
+                hf_spec,
+                catalog.ModelFormat.TFLITE,
+                target_dir,
+                force_download=False,
+            )
+        finally:
+          os.umask(old_umask)
+        self.assertEqual(stat.S_IMODE(os.stat(resolved).st_mode), dir_mode)
+        for filename in hf_spec.files:
+          self.assertEqual(
+              stat.S_IMODE(os.stat(resolved / filename).st_mode), file_mode
+          )
+        self.assertEmpty(list(target_dir.parent.glob('.*')))
 
   def test_resolve_http_network_and_protocol_errors_raise_file_not_found(self):
     hf_spec = catalog.HuggingFaceHttpSpec(
