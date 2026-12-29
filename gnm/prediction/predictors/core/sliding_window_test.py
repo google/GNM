@@ -236,6 +236,30 @@ class SlidingWindowTest(parameterized.TestCase):
     self.assertLen(coordinates, 4)
     np.testing.assert_allclose(coordinates[[0, -1]], [0.0, 10.001])
 
+  def test_generate_1d_coordinates_centers_window_wider_than_span(
+      self,
+  ) -> None:
+    # A negative span means the window is wider than the padded search range.
+    coordinates = sliding_window._generate_1d_coordinates(-10.0, -30.0, 5.0)
+    np.testing.assert_allclose(coordinates, [-20.0])
+
+  def test_window_larger_than_search_rectangle_is_centered(self) -> None:
+    search_rectangle = rectangle.Rectangle(
+        top_left=(10.0, 20.0), size=(100.0, 100.0)
+    )
+    rois = sliding_window.prepare_multiscale_sliding_window_rois(
+        search_rectangle=search_rectangle,
+        destination_size=(64, 64),
+        roi_size_ratios=(1.25,),
+        overlap=0.5,
+        padding=0.0,
+    )
+    self.assertLen(rois, 1)
+    np.testing.assert_allclose(rois[0].source_rectangle.size, [125.0, 125.0])
+    np.testing.assert_allclose(
+        rois[0].source_rectangle.center, search_rectangle.center
+    )
+
   @parameterized.named_parameters(
       ('portrait_2_3', (1920.0, 2880.0), 66),
       ('square_1024', (1024.0, 1024.0), 38),
