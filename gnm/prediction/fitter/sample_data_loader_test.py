@@ -104,6 +104,24 @@ class SampleDataLoaderTest(parameterized.TestCase):
     )
     self.assertEqual(multi.images.shape, (2, 10, 20, 3))
 
+  def test_max_frames_does_not_decode_unused_directory_images(self) -> None:
+    temp_dir = epath.Path(self.create_tempdir().full_path)
+    first_image = temp_dir / "a.jpg"
+    unused_image = temp_dir / "b.jpg"
+    _write_test_image(first_image, size=(40, 20))
+    unused_image.write_bytes(b"not an image")
+
+    sample = sample_data_loader.load_sample(
+        temp_dir, max_frames=1, scale=0.5
+    )
+    self.assertEqual(sample.images.shape, (1, 10, 20, 3))
+    self.assertEqual(
+        sample.scenario, scenario_module.Scenario.SINGLE_PERSON_IMAGES
+    )
+    self.assertEqual(sample.media_paths, (first_image, unused_image))
+    with self.assertRaises(PIL.Image.UnidentifiedImageError):
+      sample_data_loader.load_sample(temp_dir)
+
   def test_invalid_inputs_raise(self) -> None:
     with self.assertRaisesRegex(ValueError, "scale must be > 0"):
       sample_data_loader.load_sample("single_image/image_01.jpg", scale=0.0)
