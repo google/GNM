@@ -188,6 +188,59 @@ class SamplerTest(parameterized.TestCase):
         with self.assertRaises(ValueError):
           semantic_sampler.IdentitySampler.from_local(version)
 
+  def test_identity_sampler_from_custom_file_uses_decoder_latent_dim(self):
+    """Tests that IdentitySampler reads latent_dim from custom .npz decoders."""
+    latent_dim = 8
+    condition_dim = 6
+    output_dim = 4
+    model_bytes = _serialize_npz(
+        latent_dim=latent_dim,
+        condition_dim=condition_dim,
+        activations=np.array(['linear']),
+        kernel_0=np.ones((latent_dim + condition_dim, output_dim), np.float32),
+        bias_0=np.zeros(output_dim, dtype=np.float32),
+    )
+    virtual_path = epath.Path('/virtual/custom_identity.npz')
+    with _mock_virtual_file(virtual_path, model_bytes):
+      sampler = semantic_sampler.IdentitySampler.from_custom_file(virtual_path)
+    rng = np.random.default_rng(0)
+    self.assertEqual(
+        sampler.sample_identity(
+            semantic_sampler.Gender.FEMALE,
+            semantic_sampler.Ethnicity.ASIAN,
+            num_samples=2,
+            rng=rng,
+        ).shape,
+        (2, output_dim),
+    )
+    self.assertEqual(
+        sampler.blend_identities(
+            {semantic_sampler.Gender.FEMALE: 1.0},
+            {semantic_sampler.Ethnicity.WHITE: 1.0},
+            num_samples=3,
+            rng=rng,
+        ).shape,
+        (3, output_dim),
+    )
+    self.assertEqual(
+        sampler.randomize_identities(num_samples=2, rng=rng).shape,
+        (2, output_dim),
+    )
+
+  def test_identity_sampler_rejects_mismatched_condition_dim(self):
+    """Tests that IdentitySampler validates condition_dim on load."""
+    model_bytes = _serialize_npz(
+        latent_dim=8,
+        condition_dim=5,
+        activations=np.array(['linear']),
+        kernel_0=np.ones((13, 4), dtype=np.float32),
+        bias_0=np.zeros(4, dtype=np.float32),
+    )
+    virtual_path = epath.Path('/virtual/bad_condition_dim.npz')
+    with _mock_virtual_file(virtual_path, model_bytes):
+      with self.assertRaisesRegex(ValueError, 'condition_dim'):
+        semantic_sampler.IdentitySampler.from_custom_file(virtual_path)
+
   def test_from_custom_file_loads_samplers(self):
     """Tests that from_custom_file loads expression and identity samplers."""
     expression_sampler = semantic_sampler.ExpressionSampler.from_custom_file(
