@@ -417,6 +417,31 @@ class LandmarkTrackerTest(parameterized.TestCase):
     tube = tubes[0]
     self.assertEqual(tube.boxes, [None, None])
 
+  def test_empty_precomputed_boxes_do_not_run_detector(self) -> None:
+    model = landmarks.LandmarkModel(
+        backend=_FakeBackend(),
+        metadata=_make_metadata(),
+        signature='landmarks',
+    )
+    # The detector would find a box, but the caller supplied none for the
+    # frame, e.g. because its only detection was below a confidence threshold.
+    detector_instance = _ScriptedDetector(
+        detections_per_image=[[
+            detector_module.BoundingBox(
+                top_left=(0.0, 0.0), size=(20.0, 20.0), confidence=0.3
+            )
+        ]]
+    )
+    tracker_instance = landmark_tracker.LandmarkTracker(
+        model=model, detector=detector_instance
+    )
+    video = np.zeros((1, 64, 64, 3), dtype=np.uint8)
+    tubes = tracker_instance.track_in_video(video, boxes_per_frame=[[]])
+
+    self.assertLen(tubes, 1)
+    self.assertEqual(tubes[0].boxes, [None])
+    self.assertEqual(detector_instance.call_count[0], 0)
+
   def test_two_dimensional_sigmas(self) -> None:
     roi = region_of_interest.ROI(
         source_rectangle=rectangle.Rectangle(
