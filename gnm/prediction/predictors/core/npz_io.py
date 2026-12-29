@@ -44,11 +44,16 @@ def save_npz(
   Raises:
     ValueError: If any array requires pickle serialization (`dtype=object`).
   """
+  # NumPy versions before 2.2 treat `allow_pickle` as an archive entry rather
+  # than a writer option. Validate explicitly so both writer APIs work there.
+  for array in arrays.values():
+    if np.asarray(array).dtype.hasobject:
+      raise ValueError('Object arrays cannot be saved when allow_pickle=False')
   buffer = io.BytesIO()
   if compressed:
-    np.savez_compressed(buffer, allow_pickle=False, **arrays)
+    np.savez_compressed(buffer, **arrays)
   else:
-    np.savez(buffer, allow_pickle=False, **arrays)
+    np.savez(buffer, **arrays)
   if isinstance(destination, (str, os.PathLike)):
     epath.Path(destination).write_bytes(buffer.getvalue())
   else:
