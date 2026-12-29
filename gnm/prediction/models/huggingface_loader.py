@@ -34,7 +34,9 @@ def resolve_http_checkpoint(
   ):
     return target_dir
 
-  cdn_base = f'https://huggingface.co/{hf_spec.repo_id}/resolve/main'
+  cdn_base = (
+      f'https://huggingface.co/{hf_spec.repo_id}/resolve/{hf_spec.revision}'
+  )
   staging_dir = checkpoint_staging.create_staging_dir(target_dir)
   try:
     for filename in hf_spec.files:
@@ -85,7 +87,7 @@ def resolve_huggingface_checkpoint(
         downloaded_str = huggingface_hub.hf_hub_download(
             repo_id=hf_spec.repo_id,
             filename=hf_remote_path,
-            revision='main',
+            revision=hf_spec.revision,
             cache_dir=str(hf_hub_cache),
             force_download=force_download,
         )

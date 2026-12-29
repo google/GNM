@@ -20,6 +20,7 @@ Tests remote file resolution and download logic for Hugging Face and Kaggle.
 # pylint: disable=protected-access
 
 import email.message
+import hashlib
 import io
 import os
 from typing import Any
@@ -30,6 +31,7 @@ import urllib.request
 from absl.testing import absltest
 from absl.testing import parameterized
 from etils import epath
+from gnm.shape.data.versions import gnm_models_catalog
 from gnm.shape.data.versions import gnm_specs
 from gnm.shape.oss_data_loaders import oss_data_loaders
 import numpy as np
@@ -71,6 +73,10 @@ class OSSDataLoadersTest(parameterized.TestCase):
     super().setUp()
     self.temp_dir = epath.Path(self.create_tempdir().full_path)
     self.dummy_gnm_data_dict = _get_dummy_gnm_data_dict()
+    # These tests use dummy model files, which cannot match released digests.
+    self.enter_context(
+        mock.patch.dict(gnm_models_catalog.SHA256_BY_MODEL_FILE, clear=True)
+    )
 
     # Save a dummy npz in temp_dir.
     buffer = io.BytesIO()
@@ -131,8 +137,8 @@ class OSSDataLoadersTest(parameterized.TestCase):
   def test_load_model_from_remote_with_version_and_caching(self):
     dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
 
-    def _fake_download(url, dest):
-      del url
+    def _fake_download(url, dest, *, expected_sha256):
+      del url, expected_sha256
       dest.parent.mkdir(parents=True, exist_ok=True)
       dest.write_bytes(self.dummy_npz_bytes)
       return dest
@@ -170,8 +176,8 @@ class OSSDataLoadersTest(parameterized.TestCase):
       self.assertEqual(mock_download.call_count, 2)
 
   def test_load_model_from_remote_force_download_is_always_honored(self):
-    def _fake_download(url, dest):
-      del url
+    def _fake_download(url, dest, *, expected_sha256):
+      del url, expected_sha256
       dest.parent.mkdir(parents=True, exist_ok=True)
       dest.write_bytes(self.dummy_npz_bytes)
       return dest
@@ -264,8 +270,8 @@ class OSSDataLoadersTest(parameterized.TestCase):
   def test_load_model_from_remote_with_str_cache_dir(self):
     dest_cache_file = self.temp_dir / 'v3_0' / 'gnm_head.npz'
 
-    def _fake_download(url, dest):
-      del url
+    def _fake_download(url, dest, *, expected_sha256):
+      del url, expected_sha256
       dest.parent.mkdir(parents=True, exist_ok=True)
       dest.write_bytes(self.dummy_npz_bytes)
       return dest
@@ -406,7 +412,7 @@ class OSSDataLoadersTest(parameterized.TestCase):
       mock_hf.hf_hub_download.assert_called_once_with(
           repo_id='google/gnm-v3',
           filename=f'v3_0/{expected_filename}',
-          revision='main',
+          revision=gnm_models_catalog.HF_REVISION_BY_VERSION['v3_0'],
           cache_dir=str(self.temp_dir),
           force_download=False,
       )
@@ -480,10 +486,148 @@ class OSSDataLoadersTest(parameterized.TestCase):
       )
       self.assertEqual(path, expected_dest)
       mock_download.assert_called_once_with(
-          'https://huggingface.co/google/gnm-v3/resolve/main/v3_0/'
+          'https://huggingface.co/google/gnm-v3/resolve/'
+          f"{gnm_models_catalog.HF_REVISION_BY_VERSION['v3_0']}/v3_0/"
           'gnm_openxr_head.npz',
           expected_dest,
+          expected_sha256=None,
       )
+
+
+class PinnedDownloadsTest(parameterized.TestCase):
+  """Tests that downloads use pinned revisions and verified digests."""
+
+  _MODEL_FILE = 'v3_0/gnm_head.npz'
+
+  def setUp(self):
+    super().setUp()
+    self.temp_dir = epath.Path(self.create_tempdir().full_path)
+    self.model_bytes = b'published model'
+    self.enter_context(
+        mock.patch.dict(
+            gnm_models_catalog.SHA256_BY_MODEL_FILE,
+            {self._MODEL_FILE: hashlib.sha256(self.model_bytes).hexdigest()},
+        )
+    )
+
+  def _patch_urlopen(self, payload: bytes) -> mock.MagicMock:
+    return self.enter_context(
+        mock.patch.object(
+            urllib.request,
+            'urlopen',
+            side_effect=lambda *args, **kwargs: io.BytesIO(payload),
+        )
+    )
+
+  def _resolve(self, resolver_name: str) -> epath.Path:
+    return getattr(oss_data_loaders, resolver_name)(
+        gnm_specs.GNMMajorVersion.V3,
+        gnm_specs.GNMVariant.HEAD,
+        cache_dir=self.temp_dir,
+    )
+
+  def _hide_huggingface_hub(self) -> None:
+    self.enter_context(
+        mock.patch.dict('sys.modules', {'huggingface_hub': None})
+    )
+
+  @parameterized.named_parameters(
+      ('http', '_resolve_remote_model_file'),
+      ('huggingface_fallback', '_resolve_huggingface_model_file'),
+  )
+  def test_http_download_uses_pinned_revision(self, resolver_name: str):
+    self._hide_huggingface_hub()
+    mock_urlopen = self._patch_urlopen(self.model_bytes)
+
+    path = self._resolve(resolver_name)
+
+    self.assertEqual(path.read_bytes(), self.model_bytes)
+    revision = gnm_models_catalog.HF_REVISION_BY_VERSION['v3_0']
+    self.assertEqual(
+        mock_urlopen.call_args.args[0].full_url,
+        f'https://huggingface.co/google/gnm-v3/resolve/{revision}/'
+        f'{self._MODEL_FILE}',
+    )
+
+  @parameterized.named_parameters(
+      ('http', '_resolve_remote_model_file'),
+      ('huggingface_fallback', '_resolve_huggingface_model_file'),
+  )
+  def test_http_download_rejects_and_discards_mismatch(
+      self, resolver_name: str
+  ):
+    self._hide_huggingface_hub()
+    self._patch_urlopen(b'substituted model')
+
+    with self.assertRaisesRegex(ValueError, 'SHA-256 checksum mismatch'):
+      self._resolve(resolver_name)
+
+    leftover_files = [
+        name for *_, names in os.walk(self.temp_dir) for name in names
+    ]
+    self.assertEmpty(leftover_files)
+
+  @parameterized.named_parameters(
+      ('http', '_resolve_remote_model_file'),
+      ('huggingface_fallback', '_resolve_huggingface_model_file'),
+  )
+  def test_mismatched_cached_file_is_downloaded_again(self, resolver_name: str):
+    self._hide_huggingface_hub()
+    mock_urlopen = self._patch_urlopen(self.model_bytes)
+    path = self._resolve(resolver_name)
+
+    self._resolve(resolver_name)
+    self.assertEqual(mock_urlopen.call_count, 1)
+
+    path.write_bytes(b'corrupted model')
+    self._resolve(resolver_name)
+    self.assertEqual(mock_urlopen.call_count, 2)
+    self.assertEqual(path.read_bytes(), self.model_bytes)
+
+  @parameterized.named_parameters(
+      (
+          'huggingface',
+          'huggingface_hub',
+          'hf_hub_download',
+          '_resolve_huggingface_model_file',
+      ),
+      (
+          'kaggle',
+          'kagglehub',
+          'model_download',
+          '_resolve_kaggle_model_file',
+      ),
+  )
+  def test_sdk_download_rejects_mismatch(
+      self, module_name: str, function_name: str, resolver_name: str
+  ):
+    downloaded_file = self.temp_dir / 'gnm_head.npz'
+    downloaded_file.write_bytes(b'substituted model')
+    sdk = mock.MagicMock()
+    getattr(sdk, function_name).return_value = str(downloaded_file)
+
+    with mock.patch.dict('sys.modules', {module_name: sdk}):
+      with self.assertRaisesRegex(ValueError, 'SHA-256 checksum mismatch'):
+        self._resolve(resolver_name)
+
+  def test_catalog_pins_every_version_and_digest(self):
+    for version in gnm_specs.GNMMajorVersion:
+      self.assertRegex(
+          gnm_models_catalog.HF_REVISION_BY_VERSION[f'v{version.value}_0'],
+          r'^[0-9a-f]{40}$',
+      )
+    self.assertSameElements(
+        gnm_models_catalog.SHA256_BY_MODEL_FILE,
+        (
+            'v3_0/gnm_head.npz',
+            'v3_0/gnm_openxr_head.npz',
+            'v4_0/gnm_body.npz',
+            'v4_0/gnm_head.npz',
+            'v4_0/gnm_openxr_head.npz',
+        ),
+    )
+    for digest in gnm_models_catalog.SHA256_BY_MODEL_FILE.values():
+      self.assertRegex(digest, r'^[0-9a-f]{64}$')
 
 
 class OSSDataLoadersLiveHubTest(parameterized.TestCase):

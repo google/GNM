@@ -78,6 +78,7 @@ class HuggingFaceLoaderTest(absltest.TestCase):
   def test_resolve_http_tar_gz_and_caching(self):
     hf_spec = catalog.HuggingFaceHttpSpec(
         repo_id='google/gnm-prediction-v3',
+        revision='test-revision',
         subdir='v3_0/gmr/head/test_saved_model',
         files=('checkpoint.tar.gz',),
     )
@@ -106,8 +107,8 @@ class HuggingFaceLoaderTest(absltest.TestCase):
       self.assertEqual(
           download_urls,
           [
-              'https://huggingface.co/google/gnm-prediction-v3/resolve/main/'
-              'v3_0/gmr/head/test_saved_model/checkpoint.tar.gz'
+              'https://huggingface.co/google/gnm-prediction-v3/resolve/'
+              'test-revision/v3_0/gmr/head/test_saved_model/checkpoint.tar.gz'
           ],
       )
 
@@ -179,6 +180,7 @@ class HuggingFaceLoaderTest(absltest.TestCase):
     tar_hash = hashlib.sha256(self.fake_saved_model_tar_bytes).hexdigest()
     hf_spec = catalog.HuggingFaceSpec(
         repo_id='google/gnm-prediction-v3',
+        revision='test-revision',
         subdir='v3_0/gmr/head/test_saved_model',
         files=('checkpoint.tar.gz',),
         sha256_by_file={'checkpoint.tar.gz': tar_hash},
@@ -210,7 +212,7 @@ class HuggingFaceLoaderTest(absltest.TestCase):
       mock_hf.hf_hub_download.assert_called_once_with(
           repo_id='google/gnm-prediction-v3',
           filename='v3_0/gmr/head/test_saved_model/checkpoint.tar.gz',
-          revision='main',
+          revision='test-revision',
           cache_dir=str(hf_hub_cache),
           force_download=False,
       )
@@ -250,6 +252,7 @@ class HuggingFaceLoaderTest(absltest.TestCase):
   def test_resolve_huggingface_import_error_falls_back_to_http_cdn(self):
     hf_spec = catalog.HuggingFaceSpec(
         repo_id='google/gnm-prediction-v3',
+        revision='test-revision',
         subdir='v3_0/gmr/head/test_saved_model',
         files=('checkpoint.tar.gz',),
     )

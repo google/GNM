@@ -76,6 +76,7 @@ def _make_spec(
   return catalog.OpenXRExpressionMapperSpec(
       version=_first_configured_major_version(),
       hf_repo_id='google/test-expression-mapper',
+      hf_revision='test-revision',
       remote_subdir='v_test/tflite/gnm_head_pca_to_openxr',
       kaggle_handle=(
           'google/test-expression-mapper/tfLite/gnm_head_pca_to_openxr'
@@ -131,11 +132,13 @@ class ModelLoaderTest(parameterized.TestCase):
     payload_by_url = {
         (
             'https://huggingface.co/google/test-expression-mapper/'
-            'resolve/main/v_test/tflite/gnm_head_pca_to_openxr/metadata.json'
+            'resolve/test-revision/'
+            'v_test/tflite/gnm_head_pca_to_openxr/metadata.json'
         ): metadata_bytes,
         (
             'https://huggingface.co/google/test-expression-mapper/'
-            'resolve/main/v_test/tflite/gnm_head_pca_to_openxr/model.tflite'
+            'resolve/test-revision/'
+            'v_test/tflite/gnm_head_pca_to_openxr/model.tflite'
         ): tflite_bytes,
     }
     requested_urls: list[str] = []
@@ -231,6 +234,12 @@ class ModelLoaderTest(parameterized.TestCase):
     with (
         mock.patch.dict(os.environ, env, clear=True),
         mock.patch.object(
+            catalog,
+            'get_openxr_expression_mapper_spec',
+            autospec=True,
+            return_value=_make_spec(),
+        ),
+        mock.patch.object(
             urllib.request, 'urlopen', autospec=True, side_effect=fake_urlopen
         ),
     ):
@@ -296,11 +305,13 @@ class ModelLoaderTest(parameterized.TestCase):
     payload_by_url = {
         (
             'https://huggingface.co/google/test-expression-mapper/'
-            'resolve/main/v_test/tflite/gnm_head_pca_to_openxr/metadata.json'
+            'resolve/test-revision/'
+            'v_test/tflite/gnm_head_pca_to_openxr/metadata.json'
         ): metadata_bytes,
         (
             'https://huggingface.co/google/test-expression-mapper/'
-            'resolve/main/v_test/tflite/gnm_head_pca_to_openxr/model.tflite'
+            'resolve/test-revision/'
+            'v_test/tflite/gnm_head_pca_to_openxr/model.tflite'
         ): tflite_bytes,
     }
     requested_urls: list[str] = []
@@ -459,6 +470,7 @@ class ModelLoaderTest(parameterized.TestCase):
 
     self.assertLen(calls, 2)
     self.assertEqual(calls[0]['repo_id'], 'google/test-expression-mapper')
+    self.assertEqual(calls[0]['revision'], 'test-revision')
     self.assertEqual(
         calls[0]['filename'],
         'v_test/tflite/gnm_head_pca_to_openxr/metadata.json',
@@ -471,6 +483,12 @@ class ModelLoaderTest(parameterized.TestCase):
   def test_huggingface_falls_back_to_http_when_sdk_missing(self):
     cache_dir = epath.Path(self.create_tempdir().full_path)
     with (
+        mock.patch.object(
+            catalog,
+            'get_openxr_expression_mapper_spec',
+            autospec=True,
+            return_value=_make_spec(),
+        ),
         mock.patch.object(
             importlib,
             'import_module',

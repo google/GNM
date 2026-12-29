@@ -21,6 +21,7 @@ import enum
 
 from gnm import gnm_specs
 from gnm.shape import gnm_shape_specs
+import immutabledict
 
 
 class PredictionTask(enum.StrEnum):
@@ -76,6 +77,7 @@ class HuggingFaceRepoSpec(OSSRemoteSpec, abc.ABC):
 
   repo_id: str
   subdir: str
+  revision: str = 'main'
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -155,6 +157,7 @@ class _CatalogEntry:
         remote_spec: RemoteSpec = HuggingFaceHttpSpec(
             repo_id=self.huggingface.repo_id,
             subdir=self.huggingface.subdir,
+            revision=self.huggingface.revision,
             files=self.huggingface.files,
             sha256_by_file=self.huggingface.sha256_by_file,
         )
@@ -277,6 +280,36 @@ def list_gmr_model_specs(
   return tuple(specs)
 
 
+# Immutable Hugging Face commits holding the released artifacts, and the digests
+# published next to them in `checksums.sha256`. Update both for a new release.
+_GLR_V4_HF_REVISION = 'e7139c988ea7c1c6f0fc481fc0a5d7198f0f217a'
+_GMR_V4_HF_REVISION = 'd035e2875e132e7b82924862c5e05974b041364c'
+
+_GLR_HEAD_LARGE_SHA256: Mapping[str, str] = immutabledict.immutabledict({
+    'metadata.json': (
+        '6e3426d4e9d84eeef0fc6fd29b00ed01ce7ea57d7da85e729a00c16bf41102b2'
+    ),
+    'model.tflite': (
+        '78a9d416fa61f290d0c1a22be8a60626e0b6ce4befab048b8f8ba0e5039459cc'
+    ),
+})
+_GLR_HEAD_SMALL_SHA256: Mapping[str, str] = immutabledict.immutabledict({
+    'metadata.json': (
+        '6e3426d4e9d84eeef0fc6fd29b00ed01ce7ea57d7da85e729a00c16bf41102b2'
+    ),
+    'model.tflite': (
+        '3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174'
+    ),
+})
+_GMR_HEAD_SHA256: Mapping[str, str] = immutabledict.immutabledict({
+    'metadata.json': (
+        '2f5a27643cbf29a6d534668f2228aa8b86e2d701e61c9c78d19225025dad15e8'
+    ),
+    'model.tflite': (
+        '6ad55f8ce0404940b7ac1da758ec7a663f7b433de20f6d3146c41506ddf7e877'
+    ),
+})
+
 _LANDMARK_SPECS: Mapping[
     tuple[
         gnm_specs.GNMMajorVersion,
@@ -300,11 +333,14 @@ _LANDMARK_SPECS: Mapping[
         kaggle=KaggleSpec(
             handle='google/glr-v4/tfLite/glr_head_large_v4_0',
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GLR_HEAD_LARGE_SHA256,
         ),
         huggingface=HuggingFaceSpec(
             repo_id='google/glr-v4',
             subdir='v4_0/tflite/glr_head_large',
+            revision=_GLR_V4_HF_REVISION,
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GLR_HEAD_LARGE_SHA256,
         ),
     ),
     (
@@ -322,11 +358,14 @@ _LANDMARK_SPECS: Mapping[
         kaggle=KaggleSpec(
             handle='google/glr-v4/tfLite/glr_head_small_v4_0',
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GLR_HEAD_SMALL_SHA256,
         ),
         huggingface=HuggingFaceSpec(
             repo_id='google/glr-v4',
             subdir='v4_0/tflite/glr_head_small',
+            revision=_GLR_V4_HF_REVISION,
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GLR_HEAD_SMALL_SHA256,
         ),
     ),
 }
@@ -354,11 +393,14 @@ _GMR_SPECS: Mapping[
         kaggle=KaggleSpec(
             handle='google/gmr-v4/tfLite/gmr_head_v4_0',
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GMR_HEAD_SHA256,
         ),
         huggingface=HuggingFaceSpec(
             repo_id='google/gmr-v4',
             subdir='v4_0/tflite/gmr_head',
+            revision=_GMR_V4_HF_REVISION,
             files=('metadata.json', 'model.tflite'),
+            sha256_by_file=_GMR_HEAD_SHA256,
         ),
     ),
 }

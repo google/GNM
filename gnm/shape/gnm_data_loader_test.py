@@ -30,6 +30,7 @@ from etils import epath
 from gnm.shape import gnm_data_loader
 from gnm.shape import gnm_data_schema
 from gnm.shape import gnm_deformation_rig
+from gnm.shape.data.versions import gnm_models_catalog
 from gnm.shape.data.versions import gnm_specs
 from gnm.shape.data.versions import gnm_test_catalog
 from gnm.shape.oss_data_loaders import oss_data_loaders
@@ -303,6 +304,10 @@ class GNMRemoteModelLoadingTest(parameterized.TestCase):
         self.test_version, self.test_variant
     )
     self.dest_cache_file = self.temp_dir / version_dir_name / model_file_name
+    # These tests use dummy model files, which cannot match released digests.
+    self.enter_context(
+        mock.patch.dict(gnm_models_catalog.SHA256_BY_MODEL_FILE, clear=True)
+    )
 
   def test_get_default_gnm_cache_dir(self):
     with mock.patch.dict(os.environ, {'GNM_CACHE_DIR': '/custom/gnm/cache'}):
@@ -322,8 +327,8 @@ class GNMRemoteModelLoadingTest(parameterized.TestCase):
       )
 
   def test_load_model_from_remote(self):
-    def _fake_download(url, dest):
-      del url
+    def _fake_download(url, dest, *, expected_sha256):
+      del url, expected_sha256
       dest.parent.mkdir(parents=True, exist_ok=True)
       dest.write_bytes(self.dummy_npz_bytes)
       return dest
@@ -361,8 +366,8 @@ class GNMRemoteModelLoadingTest(parameterized.TestCase):
       self.assertEqual(mock_download.call_count, 2)
 
   def test_load_model_from_remote_with_str_cache_dir(self):
-    def _fake_download(url, dest):
-      del url
+    def _fake_download(url, dest, *, expected_sha256):
+      del url, expected_sha256
       dest.parent.mkdir(parents=True, exist_ok=True)
       dest.write_bytes(self.dummy_npz_bytes)
       return dest
