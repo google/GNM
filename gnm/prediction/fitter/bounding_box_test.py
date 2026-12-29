@@ -23,6 +23,72 @@ import numpy as np
 
 class BoundingBoxTest(parameterized.TestCase):
 
+  @parameterized.parameters("confidence", "mask")
+  def test_create_broadcasts_frame_scalars_across_people(self, field) -> None:
+    raw_boxes = jnp.broadcast_to(
+        jnp.array([0.0, 0.0, 10.0, 10.0]), (2, 3, 1, 4)
+    )
+    values = jnp.array([[0.2], [0.0], [0.8]])
+    if field == "mask":
+      values = values > 0.0
+
+    @jax.jit
+    def create(boxes, scalars):
+      return bounding_box_module.BoundingBox.create(boxes, **{field: scalars})
+
+    box = create(raw_boxes, values)
+    expected = jnp.broadcast_to(values, (2, 3, 1))
+    np.testing.assert_array_equal(getattr(box, field), expected)
+    np.testing.assert_array_equal(box.mask, expected > 0)
+    np.testing.assert_array_equal(box.xyxy, raw_boxes)
+
+  def test_from_points_broadcasts_frame_validity_across_people(self) -> None:
+    points = jnp.broadcast_to(
+        jnp.array([[1.0, 2.0], [3.0, 4.0]]), (2, 3, 1, 2, 2)
+    )
+    point_mask = jnp.array([[[True, True]], [[False, False]], [[True, False]]])
+
+    @jax.jit
+    def from_points(coordinates, valid):
+      return bounding_box_module.BoundingBox.from_points(
+          coordinates, mask=valid
+      )
+
+    box = from_points(points, point_mask)
+    expected_boxes = jnp.array([
+        [[1.0, 2.0, 3.0, 4.0]],
+        [[0.0, 0.0, 0.0, 0.0]],
+        [[1.0, 2.0, 1.0, 2.0]],
+    ])
+    np.testing.assert_array_equal(
+        box.xyxy, jnp.broadcast_to(expected_boxes, (2, 3, 1, 4))
+    )
+    np.testing.assert_array_equal(
+        box.mask,
+        jnp.broadcast_to(jnp.array([[True], [False], [True]]), (2, 3, 1)),
+    )
+
+  def test_compact_scalar_layout_keeps_precedence_when_ambiguous(self) -> None:
+    # Both (P, F) expansion and NumPy broadcasting fit here. Preserve the
+    # existing interpretation as per-person values shared across frames.
+    values = jnp.array([[0.2], [0.0], [0.8]])
+    box = bounding_box_module.BoundingBox.create(
+        jnp.zeros((3, 3, 1, 4)), confidence=values, mask=values > 0.0
+    )
+    expected = jnp.broadcast_to(values[..., jnp.newaxis], (3, 3, 1))
+    np.testing.assert_array_equal(box.confidence, expected)
+    np.testing.assert_array_equal(box.mask, expected > 0.0)
+
+  @parameterized.parameters("confidence", "mask")
+  def test_invalid_scalar_shape_is_still_rejected(self, field) -> None:
+    values = jnp.ones(
+        (4, 2), dtype=jnp.float32 if field == "confidence" else bool
+    )
+    with self.assertRaisesRegex(ValueError, f"BoundingBox {field} shape"):
+      bounding_box_module.BoundingBox.create(
+          jnp.zeros((2, 3, 1, 4)), **{field: values}
+      )
+
   def test_create_from_1d(self) -> None:
     raw_box = jnp.array([10.0, 20.0, 110.0, 220.0], dtype=jnp.float32)
     box = bounding_box_module.BoundingBox.create(raw_box)
