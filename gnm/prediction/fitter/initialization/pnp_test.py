@@ -13,9 +13,11 @@
 # limitations under the License.
 
 from typing import cast
+from unittest import mock
 
 from absl.testing import absltest
 from absl.testing import parameterized
+import cv2
 from gnm.prediction.fitter import camera as camera_module
 from gnm.prediction.fitter import parameters as param_module
 from gnm.prediction.fitter import test_fixtures
@@ -134,6 +136,104 @@ class PnPTest(parameterized.TestCase):
         mask=mask_insufficient,
     )
     self.assertFalse(result.success)
+
+  def test_extrinsics_from_pnp_single_frame_success_implies_valid_pose(
+      self,
+  ) -> None:
+    # Four noisy landmarks for which the solver can return success together
+    # with a non-finite translation.
+    points_3d = np.array(
+        [
+            [-0.05535668507218361, 0.34361833333969116, 0.09031734615564346],
+            [-0.052923183888196945, 0.3357303738594055, 0.09661917388439178],
+            [-0.05171623080968857, 0.3321656882762909, 0.09938167035579681],
+            [-0.05534723401069641, 0.32443147897720337, 0.09695988148450851],
+        ],
+        dtype=np.float64,
+    )
+    points_2d = np.array(
+        [
+            [125.82193459462765, 341.92763190914366],
+            [159.24242138596964, 359.61871251644715],
+            [117.37754937212621, 361.83572240578627],
+            [137.47423831799256, 362.78438069341775],
+        ],
+        dtype=np.float64,
+    )
+    camera = camera_module.Camera.create(
+        orientation=jnp.eye(3),
+        position=jnp.array([0.0, 0.0, 0.0]),
+        focal_length=jnp.array(640.0),
+        principal_point=jnp.array([320.0, 240.0]),
+        image_size=(640, 480),
+    )
+
+    result = pnp.extrinsics_from_pnp_single_frame(
+        landmarks_2d=points_2d,
+        weights=np.ones(len(points_2d), dtype=np.float64),
+        landmarks_3d=points_3d,
+        camera=camera,
+    )
+    self.assertTrue(np.all(np.isfinite(result.rotation)))
+    self.assertTrue(np.all(np.isfinite(result.translation)))
+    if result.success:
+      depths = points_3d @ result.rotation[2] + result.translation[2]
+      self.assertTrue(np.all(depths > 0.0))
+
+  @parameterized.product(
+      use_ransac=(True, False),
+      solver_pose=(
+          ((0.0, 0.0, 0.0), (np.nan, np.nan, np.nan)),
+          ((np.nan, np.nan, np.nan), (0.0, 0.0, 1.0)),
+          ((0.0, 0.0, 0.0), (0.0, 0.0, -2.0)),
+      ),
+  )
+  def test_extrinsics_from_pnp_single_frame_rejects_invalid_solver_pose(
+      self,
+      use_ransac: bool,
+      solver_pose: tuple[tuple[float, ...], tuple[float, ...]],
+  ) -> None:
+    points_3d = np.array(
+        [
+            [-0.1, -0.1, 1.0],
+            [0.1, -0.1, 1.0],
+            [0.0, 0.1, 1.0],
+            [-0.05, 0.0, 1.2],
+            [0.05, 0.0, 1.2],
+            [0.0, -0.05, 0.9],
+        ],
+        dtype=np.float64,
+    )
+    points_2d = np.full((6, 2), 256.0, dtype=np.float64)
+    rotation_vector, translation_vector = (
+        np.array(values, dtype=np.float64).reshape(3, 1)
+        for values in solver_pose
+    )
+
+    # The solver returns success for a pose that is non-finite or that places
+    # the landmarks behind the camera.
+    with (
+        mock.patch.object(
+            cv2,
+            "solvePnPRansac",
+            return_value=(True, rotation_vector, translation_vector, None),
+        ),
+        mock.patch.object(
+            cv2,
+            "solvePnP",
+            return_value=(True, rotation_vector, translation_vector),
+        ),
+    ):
+      result = pnp.extrinsics_from_pnp_single_frame(
+          landmarks_2d=points_2d,
+          weights=np.ones(len(points_2d), dtype=np.float64),
+          landmarks_3d=points_3d,
+          camera=self.camera,
+          solve_params=pnp.SolvePnPParams(use_ransac=use_ransac),
+      )
+    self.assertFalse(result.success)
+    np.testing.assert_array_equal(result.rotation, np.eye(3))
+    np.testing.assert_array_equal(result.translation, np.zeros(3))
 
   def test_solve_pnp_params(self) -> None:
     default_params = pnp.SolvePnPParams()
