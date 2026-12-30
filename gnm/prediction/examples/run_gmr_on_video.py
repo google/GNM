@@ -28,6 +28,7 @@ from absl import flags
 from absl import logging
 from etils import epath
 from gnm.prediction.fitter import sample_data_loader
+from gnm.prediction.fitter.processors import image_io
 from gnm.prediction.fitter.scenarios import scenario
 from gnm.prediction.models import catalog
 from gnm.prediction.predictors import gmr
@@ -79,8 +80,9 @@ _MAX_FRAMES = flags.DEFINE_integer(
 )
 _FPS = flags.DEFINE_float(
     'fps',
-    _DEFAULT_FPS,
-    'Frame rate in frames per second for the output video.',
+    None,
+    'Frame rate in frames per second for the output video. Defaults to the'
+    ' frame rate of the input video, or 25 if it cannot be read.',
 )
 
 
@@ -131,7 +133,9 @@ def main(argv: Sequence[str]) -> None:
       break
   if _MAX_FRAMES.value is not None and _MAX_FRAMES.value <= 0:
     raise ValueError(f'--max_frames must be positive, got {_MAX_FRAMES.value}.')
-  if not math.isfinite(_FPS.value) or _FPS.value <= 0.0:
+  if _FPS.value is not None and (
+      not math.isfinite(_FPS.value) or _FPS.value <= 0.0
+  ):
     raise ValueError(f'--fps must be finite and positive, got {_FPS.value}.')
 
   # 1. Load video frames.
@@ -141,6 +145,11 @@ def main(argv: Sequence[str]) -> None:
   if sample.scenario != scenario.Scenario.SINGLE_PERSON_VIDEO:
     raise ValueError(
         f'Expected a video input, got scenario {sample.scenario.value!r}.'
+    )
+  output_fps = _FPS.value
+  if output_fps is None:
+    output_fps = image_io.get_video_fps(
+        sample.media_paths[0], default_fps=_DEFAULT_FPS
     )
   frames = np.asarray(sample.images, dtype=np.uint8)
   num_frames, height, width = frames.shape[:3]
@@ -249,7 +258,7 @@ def main(argv: Sequence[str]) -> None:
     output_frames[frame_index] = rendered_uint8[prediction_index]
 
   output_path.parent.mkdir(parents=True, exist_ok=True)
-  media.write_video(str(output_path), output_frames, fps=_FPS.value)
+  media.write_video(str(output_path), output_frames, fps=output_fps)
   saved_path = (
       output_path if output_path.is_absolute() else output_path.resolve()
   )

@@ -383,7 +383,8 @@ models, run prediction or fitting, and save a rendered overlay. When you omit
 
 All scripts share consistent CLI flags: `--input`, `--output`,
 `--landmark_preset`, and (where applicable) `--gmr_preset`. Video scripts also
-accept `--max_frames` and `--fps`.
+accept `--max_frames` and `--fps`; the output video keeps the input frame rate
+unless `--fps` is given.
 
 Run an example from the repository root:
 
