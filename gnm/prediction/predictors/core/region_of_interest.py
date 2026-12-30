@@ -302,7 +302,16 @@ class ROI:
       source_image_resized = cv2.resize(
           source_image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
       )
-      transform = transform @ np.diag([1.0 / scale, 1.0 / scale, 1.0])
+      # Map resized pixel coordinates back to the source image. `cv2.resize`
+      # aligns pixel centers, `x = (u + 0.5) / scale - 0.5`, rather than
+      # mapping `x = u / scale`.
+      offset = 0.5 / scale - 0.5
+      resized_to_source = np.array([
+          [1.0 / scale, 0.0, offset],
+          [0.0, 1.0 / scale, offset],
+          [0.0, 0.0, 1.0],
+      ])
+      transform = transform @ resized_to_source
     else:
       source_image_resized = source_image
 
