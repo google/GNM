@@ -187,11 +187,11 @@ class PCABasisProjection:
     )
     basis_for_fitting = np.swapaxes(basis_for_fitting, 0, 1)
 
-    # Append a diagonal array multiplied with the regularization weight.
+    # Append an (I, I) diagonal array multiplied with the regularization
+    # weight, so that every component is regularized even when there are fewer
+    # selected coordinates than components (V*3 < I).
     left_hand_side_regularization_term = regularization_sqrt * np.eye(
-        basis_for_fitting.shape[0],
-        basis_for_fitting.shape[1],
-        dtype=basis_for_fitting.dtype,
+        num_components, dtype=basis_for_fitting.dtype
     )
     left_hand_side = np.concatenate(
         [basis_for_fitting, left_hand_side_regularization_term]
@@ -232,9 +232,12 @@ class PCABasisProjection:
     # Transpose the shape offsets to (V * 3, prod(A1, ..., An)).
     shape_offsets = np.swapaxes(shape_offsets, 0, 1)
 
-    # Append an array full of zeros to the right-hand side for the
+    # Append (I, prod(A1, ..., An)) zeros to the right-hand side for the
     # regularization term.
-    right_hand_side_regularization_term = np.zeros_like(shape_offsets)
+    right_hand_side_regularization_term = np.zeros(
+        (self._num_components, shape_offsets.shape[1]),
+        dtype=shape_offsets.dtype,
+    )
     right_hand_side = np.concatenate(
         [shape_offsets, right_hand_side_regularization_term]
     )

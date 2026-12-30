@@ -252,6 +252,44 @@ class ProjectOnPcaTest(parameterized.TestCase):
     )
     self.assertLess(mesh_error, threshold)
 
+  @parameterized.parameters(
+      # (num_vertices_fitted, num_components): 3 * V < I, 3 * V == I, 3 * V > I.
+      (3, 20),
+      (4, 12),
+      (10, 12),
+  )
+  def test_object_matches_closed_form_ridge_solution(
+      self, num_vertices_fitted: int, num_components: int
+  ):
+    """Tests that every component is regularized, whatever the vertex count."""
+    rng = np.random.default_rng(1)
+    num_vertices = 50
+    regularization = 1.0
+    mean_vertex_positions = rng.normal(size=(num_vertices, 3))
+    vertex_basis = rng.normal(size=(num_components, num_vertices, 3))
+    vertex_indices = np.arange(num_vertices_fitted)
+    vertices = rng.normal(size=(2, num_vertices, 3))
+
+    result = project_on_pca.PCABasisProjection(
+        mean_vertex_positions,
+        vertex_basis,
+        vertex_indices=vertex_indices,
+        regularization=regularization,
+    )(vertices)
+
+    # argmin_c ||A c - b||^2 + regularization * ||c||^2.
+    basis = vertex_basis[:, vertex_indices].reshape(num_components, -1).T
+    offsets = (vertices - mean_vertex_positions)[:, vertex_indices]
+    offsets = offsets.reshape(len(vertices), -1).T
+    expected = np.linalg.solve(
+        basis.T @ basis + regularization * np.eye(num_components),
+        basis.T @ offsets,
+    ).T
+
+    np.testing.assert_allclose(
+        result.coefficients, expected, rtol=1e-4, atol=1e-4
+    )
+
 
 if __name__ == '__main__':
   absltest.main()
