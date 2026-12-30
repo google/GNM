@@ -33,7 +33,8 @@ dependencies = [
     "ipywidgets",
     "jaxtyping",
     "notebook",
-    "numpy",
+    # TensorFlow 2.22.1 fails to import with NumPy 2.6.0.
+    "numpy<2.6",
     "opencv-python",
     "opt-einsum",
     "rtree",
