@@ -78,7 +78,7 @@ def _to_index_array(
   return xnp.asarray(indices, dtype=xnp.int32)
 
 
-@dataclasses.dataclass(frozen=False, kw_only=True, init=False)
+@dataclasses.dataclass(frozen=False, eq=False, kw_only=True, init=False)
 class GNM(gnm_base.GNMBase):
   """Backend-agnostic implementation of the GNM parametric model.
 
