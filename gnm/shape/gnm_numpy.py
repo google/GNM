@@ -111,7 +111,7 @@ def compute_vertex_normals(
   return vertex_normals.reshape(*batch_dims, num_vertices, 3)
 
 
-@dataclasses.dataclass(frozen=False, kw_only=True, init=False)
+@dataclasses.dataclass(frozen=False, eq=False, kw_only=True, init=False)
 class GNM(gnm_xnp.GNM):
   """NumPy implementation of the GNM parametric model.
 

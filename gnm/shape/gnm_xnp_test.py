@@ -298,6 +298,29 @@ class GNMXnpTest(absltest.TestCase):
       )
 
 
+class IdentityEqualityTest(parameterized.TestCase):
+  """Tests that GNM models are compared and hashed by identity."""
+
+  @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)
+  def test_models_compare_and_hash_by_identity(
+      self, placeholder_class: _PlaceholderGNMClass
+  ):
+    gnm = placeholder_class.from_placeholder()
+    gnm_copy = copy.deepcopy(gnm)
+
+    self.assertEqual(gnm, gnm)
+    self.assertNotEqual(gnm, gnm_copy)
+    self.assertLen({gnm, gnm, gnm_copy}, 2)
+
+  def test_jax_model_is_jittable_as_callable(self):
+    gnm = _PlaceholderJaxGNM.from_placeholder(
+        vertex_identity_basis=np.ones((1, 1, 3), dtype=np.float32)
+    )
+    identity = jnp.array([0.5], dtype=jnp.float32)
+
+    np.testing.assert_allclose(jax.jit(gnm)(identity), gnm(identity))
+
+
 class NumJointsTest(parameterized.TestCase):
 
   @parameterized.named_parameters(*_PLACEHOLDER_BACKENDS)

@@ -965,6 +965,48 @@ class GNMPytorchDeformationRigApplyTest(absltest.TestCase):
     self.assertEqual(gnm.get_buffer('skinning_weights').dtype, torch.float32)
 
 
+class GNMPytorchNestedModuleTest(absltest.TestCase):
+  """Tests using a GNM as a submodule of another `torch.nn.Module`."""
+
+  def test_parent_module_traverses_nested_gnm(self):
+    gnm = _make_placeholder_pytorch_gnm()
+    encoder = torch.nn.Linear(4, gnm.identity_dim)
+    network = torch.nn.ModuleDict({'encoder': encoder, 'gnm': gnm})
+
+    self.assertCountEqual(network.children(), [encoder, gnm])
+    self.assertLen(list(network.parameters()), 2)
+
+    network.eval()
+    self.assertFalse(gnm.training)
+    network.train()
+    self.assertTrue(gnm.training)
+
+    network.to(torch.float64)
+    self.assertEqual(gnm.template_vertex_positions.dtype, torch.float64)
+    self.assertEqual(gnm.deformation_rig.skinning_weights.dtype, torch.float64)
+
+  def test_optimizer_trains_network_with_nested_gnm(self):
+    gnm = _make_placeholder_pytorch_gnm()
+    encoder = torch.nn.Linear(4, gnm.identity_dim)
+    torch.nn.init.zeros_(encoder.weight)
+    torch.nn.init.zeros_(encoder.bias)
+    network = torch.nn.ModuleDict({'encoder': encoder, 'gnm': gnm})
+    optimizer = torch.optim.SGD(network.parameters(), lr=1.0)
+    inputs = torch.ones((1, 4))
+    target_vertices = gnm(identity=torch.tensor([[0.5]]))
+
+    losses = []
+    for _ in range(10):
+      network.zero_grad()
+      vertices = network['gnm'](identity=network['encoder'](inputs))
+      loss = torch.nn.functional.mse_loss(vertices, target_vertices)
+      loss.backward()
+      optimizer.step()
+      losses.append(loss.item())
+
+    self.assertLess(losses[-1], 0.5 * losses[0])
+
+
 class GNMPytorchSkeletalPCAMappingTest(absltest.TestCase):
   """Tests PyTorch buffer handling of optional `skeletal_pca_mapping`."""
 

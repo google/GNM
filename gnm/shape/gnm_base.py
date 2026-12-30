@@ -28,7 +28,10 @@ from gnm.shape.data.versions import gnm_specs
 from typing_extensions import deprecated
 
 
-@dataclasses.dataclass(init=False)
+# `eq=False` keeps identity-based equality and hashing. Otherwise the generated
+# `__eq__` compares arrays, and `__hash__` is set to `None`, which prevents
+# nesting the PyTorch GNM in another `torch.nn.Module`.
+@dataclasses.dataclass(eq=False, init=False)
 class GNMBase(gnm_factory_mixins.GNMFactoryMethodsMixin, abc.ABC):
   """Base GNM class."""
 
