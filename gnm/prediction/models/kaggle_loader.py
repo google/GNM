@@ -41,22 +41,23 @@ def resolve_kaggle_checkpoint(
 
   Raises:
     ValueError: If `kaggle_spec.handle` is empty or SHA-256 verification fails.
-    ImportError: If `kagglehub` is not installed.
+    ImportError: If `kagglehub` is not installed and the checkpoint must be
+      downloaded.
     FileNotFoundError: If downloading fails or expected files are missing.
   """
   if not kaggle_spec.handle:
     raise ValueError('KaggleSpec.handle must be non-empty.')
+  if not force_download and checkpoint_staging.is_checkpoint_ready(
+      target_dir, model_format
+  ):
+    return target_dir
+
   try:
     kagglehub = importlib.import_module('kagglehub')
   except ImportError as err:
     raise ImportError(
         'Loading from Kaggle requires kagglehub. Run: pip install kagglehub'
     ) from err
-
-  if not force_download and checkpoint_staging.is_checkpoint_ready(
-      target_dir, model_format
-  ):
-    return target_dir
 
   try:
     downloaded_dir = epath.Path(
